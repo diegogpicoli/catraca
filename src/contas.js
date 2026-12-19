@@ -2,8 +2,9 @@ import express from 'express';
 import { pool } from './db.js';
 import { esc, pagina } from './html.js';
 import { gerarId } from './ids.js';
-import { gerarHash } from './senha.js';
-import { NOME_COOKIE, DURACAO_MS, criarSessao } from './sessao.js';
+import { conferirSenha, gerarHash } from './senha.js';
+import { voltaValida } from './acesso.js';
+import { NOME_COOKIE, DURACAO_MS, criarSessao, encerrarSessao, lerCookie } from './sessao.js';
 
 const REGEX_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -12,7 +13,12 @@ export const MSG = {
   email: 'Informe um e-mail válido.',
   duplicado: 'Este e-mail já está cadastrado.',
   senha: 'Informe a senha.',
+  credenciais: 'E-mail ou senha incorretos.',
 };
+
+// Hash válido de uma senha qualquer: usado quando o e-mail não existe, para a resposta
+// custar o mesmo tempo e não revelar quais e-mails têm conta.
+const HASH_FALSO = `scrypt$${'0'.repeat(32)}$${'0'.repeat(128)}`;
 
 // Opções do cookie de sessão. Sem Secure: o produto roda em http://localhost.
 export const OPCOES_COOKIE = { httpOnly: true, sameSite: 'lax', path: '/' };
@@ -90,5 +96,57 @@ contas.post('/cadastro', async (req, res) => {
     throw erro;
   }
   await abrirSessao(res, id);
+  res.redirect(303, '/');
+});
+
+function formularioEntrada({ erros = [], email = '', volta = null } = {}) {
+  return `<h1>Entrar</h1>
+${listaDeErros(erros)}<form method="post" action="/entrar">
+<input type="hidden" name="volta" value="${esc(volta ?? '')}">
+<p><label>E-mail <input type="text" name="email" value="${esc(email)}"></label></p>
+<p><label>Senha <input type="password" name="senha"></label></p>
+<p><button type="submit">Entrar</button></p>
+</form>
+<p>Ainda não tem conta? <a href="/cadastro">Criar conta</a></p>`;
+}
+
+contas.get('/entrar', (req, res) => {
+  const volta = voltaValida(req.query.volta);
+  res.type('html').send(
+    pagina({ titulo: 'Entrar', usuario: req.usuario, conteudo: formularioEntrada({ volta }) }),
+  );
+});
+
+contas.post('/entrar', async (req, res) => {
+  const corpo = req.body ?? {};
+  const email = texto(corpo.email).trim().toLowerCase();
+  const senha = texto(corpo.senha);
+  const volta = voltaValida(corpo.volta);
+
+  const { rows } = await pool.query(
+    'SELECT id, papel, senha_hash FROM usuarios WHERE email = $1',
+    [email],
+  );
+  const usuario = rows[0];
+  const confere = await conferirSenha(senha, usuario?.senha_hash ?? HASH_FALSO);
+  if (!usuario || !confere) {
+    return res.status(401).type('html').send(
+      pagina({
+        titulo: 'Entrar',
+        usuario: req.usuario,
+        conteudo: formularioEntrada({ erros: [MSG.credenciais], email, volta }),
+      }),
+    );
+  }
+
+  // Quem entra de novo troca de sessão: a anterior, se houver, é encerrada.
+  await encerrarSessao(lerCookie(req));
+  await abrirSessao(res, usuario.id);
+  res.redirect(303, volta ?? (usuario.papel === 'organizador' ? '/organizador' : '/'));
+});
+
+contas.post('/sair', async (req, res) => {
+  await encerrarSessao(lerCookie(req));
+  res.clearCookie(NOME_COOKIE, OPCOES_COOKIE);
   res.redirect(303, '/');
 });
