@@ -1,6 +1,6 @@
 {
   "features": [
-    { "id": "F01", "nome": "Fundação e harness", "wave": "W1", "status": "em_implementacao", "relatorio": null },
+    { "id": "F01", "nome": "Fundação e harness", "wave": "W1", "status": "concluida", "relatorio": "features/F01/avaliacoes/2026-12-18-2156-93ded30.md" },
     { "id": "F02", "nome": "Contas e acesso", "wave": "W2", "status": "pendente", "relatorio": null },
     { "id": "F03", "nome": "Eventos do organizador", "wave": "W3", "status": "pendente", "relatorio": null },
     { "id": "F04", "nome": "Compra na vitrine e gateway simulado", "wave": "W4", "status": "pendente", "relatorio": null },
