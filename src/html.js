@@ -11,9 +11,10 @@ export function esc(valor) {
 // Layout comum. `conteudo` é HTML já pronto (quem monta deve usar esc() nos dados);
 // `usuario` é { nome, papel } ou null/undefined para visitante.
 export function pagina({ titulo, usuario, conteudo }) {
+  const quem = usuario?.papel ? `${usuario.nome} (${usuario.papel})` : usuario?.nome;
   const entrada = usuario
-    ? `<form method="post" action="/sair" class="sair"><span>${esc(usuario.nome)}</span> <button type="submit">Sair</button></form>`
-    : '<a href="/entrar">Entrar</a>';
+    ? `<form method="post" action="/sair" class="sair"><span>${esc(quem)}</span> <button type="submit">Sair</button></form>`
+    : '<a href="/entrar">Entrar</a>\n<a href="/cadastro">Criar conta</a>';
   return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
