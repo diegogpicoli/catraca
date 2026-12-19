@@ -20,3 +20,9 @@ export function formatarReais(cents) {
   const resto = String(abs % 100).padStart(2, '0');
   return `${negativo ? '-' : ''}R$ ${reais},${resto}`;
 }
+
+// Valor para preencher um campo de formulário: 4500 -> 45,00 (sem ponto de milhar, que
+// reaisParaCentavos não aceitaria de volta).
+export function centavosParaEntrada(cents) {
+  return `${Math.trunc(cents / 100)},${String(cents % 100).padStart(2, '0')}`;
+}

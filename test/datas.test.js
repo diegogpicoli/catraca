@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deEntradaLocal, paraEntradaLocal, formatarData, paraIsoComOffset } from '../src/datas.js';
-import { reaisParaCentavos, formatarReais } from '../src/dinheiro.js';
+import { reaisParaCentavos, formatarReais, centavosParaEntrada } from '../src/dinheiro.js';
 
 // Referência independente: Intl com o fuso real.
 function viaIntl(date) {
@@ -96,4 +96,14 @@ test('formatarReais usa espaço comum, vírgula decimal e ponto de milhar', () =
   assert.equal(formatarReais(100000000), 'R$ 1.000.000,00');
   assert.ok(!formatarReais(123450).includes('\u00a0'));
   assert.equal(formatarReais(123450).charCodeAt(2), 32);
+});
+
+test('centavosParaEntrada gera o texto do formulário e volta igual por reaisParaCentavos', () => {
+  assert.equal(centavosParaEntrada(4500), '45,00');
+  assert.equal(centavosParaEntrada(4550), '45,50');
+  assert.equal(centavosParaEntrada(5), '0,05');
+  assert.equal(centavosParaEntrada(123450), '1234,50');
+  for (const c of [1, 99, 100, 4505, 123450, 2147483647]) {
+    assert.equal(reaisParaCentavos(centavosParaEntrada(c)), c);
+  }
 });

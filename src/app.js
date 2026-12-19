@@ -3,6 +3,7 @@ import { pool } from './db.js';
 import { pagina } from './html.js';
 import { carregarUsuario, exigirOrganizador } from './acesso.js';
 import { contas } from './contas.js';
+import { organizador } from './organizador.js';
 
 // Cria a app Express sem abrir porta (os testes sobem numa porta efêmera).
 export function criarApp() {
@@ -28,15 +29,7 @@ export function criarApp() {
   // Toda a área de organizador fica sob /organizador, com a guarda montada uma única vez aqui.
   // As rotas das próximas features entram abaixo deste prefixo sem repetir a guarda.
   app.use('/organizador', exigirOrganizador);
-  app.get('/organizador', (req, res) => {
-    res.type('html').send(
-      pagina({
-        titulo: 'Área do organizador',
-        usuario: req.usuario,
-        conteudo: '<h1>Área do organizador</h1>',
-      }),
-    );
-  });
+  app.use(organizador);
 
   // eslint-disable-next-line no-unused-vars
   app.use((erro, req, res, next) => {
