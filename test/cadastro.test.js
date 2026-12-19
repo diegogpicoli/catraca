@@ -1,21 +1,18 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { criarApp } from '../src/app.js';
 import { pool } from '../src/db.js';
-import { migrar } from '../src/migrar.js';
+import { subirApp } from './apoio.js';
 
-let servidor;
+let app;
 let base;
 
 before(async () => {
-  await migrar();
-  servidor = criarApp().listen(0);
-  await new Promise((r) => servidor.once('listening', r));
-  base = `http://127.0.0.1:${servidor.address().port}`;
+  app = await subirApp();
+  base = app.base;
 });
 
 after(async () => {
-  await new Promise((r) => servidor.close(r));
+  await app.fechar();
   await pool.end();
 });
 

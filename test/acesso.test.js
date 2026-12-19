@@ -1,13 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { criarApp } from '../src/app.js';
 import { pool } from '../src/db.js';
-import { migrar } from '../src/migrar.js';
-import { semear } from '../src/seed.js';
+import { subirApp } from './apoio.js';
 import { criarSessao } from '../src/sessao.js';
 import { voltaValida } from '../src/acesso.js';
 
-let servidor;
+let app;
 let base;
 const cookies = {};
 
@@ -20,17 +18,14 @@ const pedir = (caminho, cookie) =>
   fetch(`${base}${caminho}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
 
 before(async () => {
-  await migrar();
-  await semear();
-  servidor = criarApp().listen(0);
-  await new Promise((r) => servidor.once('listening', r));
-  base = `http://127.0.0.1:${servidor.address().port}`;
+  app = await subirApp();
+  base = app.base;
   cookies.organizador = await cookieDe('organizador.a@example.com');
   cookies.participante = await cookieDe('participante@example.com');
 });
 
 after(async () => {
-  await new Promise((r) => servidor.close(r));
+  await app.fechar();
   await pool.end();
 });
 
