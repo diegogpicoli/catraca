@@ -1,10 +1,10 @@
 import express from 'express';
 import { pool } from './db.js';
-import { pagina } from './html.js';
 import { carregarUsuario, exigirOrganizador } from './acesso.js';
 import { contas } from './contas.js';
 import { organizador } from './organizador.js';
 import { gestao } from './gestao.js';
+import { vitrine } from './vitrine.js';
 
 // Cria a app Express sem abrir porta (os testes sobem numa porta efêmera).
 export function criarApp() {
@@ -19,12 +19,7 @@ export function criarApp() {
 
   app.use(carregarUsuario);
 
-  app.get('/', (req, res) => {
-    res
-      .type('html')
-      .send(pagina({ titulo: 'Catraca', usuario: req.usuario, conteudo: '<h1>Catraca</h1>' }));
-  });
-
+  app.use(vitrine);
   app.use(contas);
 
   // Toda a área de organizador fica sob /organizador, com a guarda montada uma única vez aqui.
