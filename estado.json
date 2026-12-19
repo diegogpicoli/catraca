@@ -1,0 +1,12 @@
+{
+  "features": [
+    { "id": "F01", "nome": "Fundação e harness", "wave": "W1", "status": "em_implementacao", "relatorio": null },
+    { "id": "F02", "nome": "Contas e acesso", "wave": "W2", "status": "pendente", "relatorio": null },
+    { "id": "F03", "nome": "Eventos do organizador", "wave": "W3", "status": "pendente", "relatorio": null },
+    { "id": "F04", "nome": "Compra na vitrine e gateway simulado", "wave": "W4", "status": "pendente", "relatorio": null },
+    { "id": "F05", "nome": "API de parceiros", "wave": "W5", "status": "pendente", "relatorio": null },
+    { "id": "F06", "nome": "Check-in", "wave": "W5", "status": "pendente", "relatorio": null },
+    { "id": "F07", "nome": "Painel do evento", "wave": "W5", "status": "pendente", "relatorio": null },
+    { "id": "F08", "nome": "Cancelamento de evento", "wave": "W6", "status": "pendente", "relatorio": null }
+  ]
+}
