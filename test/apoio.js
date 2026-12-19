@@ -2,7 +2,8 @@
 // O Node roda tudo em test/ como arquivo de teste; este não declara nenhum teste.
 import { criarApp } from '../src/app.js';
 import { migrar } from '../src/migrar.js';
-import { semear } from '../src/seed.js';
+import { semear, SENHA_SEED } from '../src/seed.js';
+import { paraEntradaLocal } from '../src/datas.js';
 
 export const NOME_COOKIE = 'catraca_sessao';
 
@@ -71,4 +72,36 @@ export async function criarParticipante(base) {
     throw new Error(`cadastro de ${email} falhou: HTTP ${r.status}`);
   }
   return { email, senha, cookie };
+}
+
+// Entra como organizador da seed ('a' ou 'b') e devolve o valor do cookie de sessão.
+export function entrarOrganizador(base, quem = 'a') {
+  if (quem !== 'a' && quem !== 'b') throw new Error(`organizador desconhecido: ${quem}`);
+  return entrar(base, `organizador.${quem}@example.com`, SENHA_SEED);
+}
+
+// Cria um evento por POST /organizador/eventos e devolve o id (evt_...). Os dados padrão são válidos:
+// nome único, início daqui a 30 dias, lotação 10 e preço 50,00. `dados` troca campos do formulário
+// (nome, inicio, local, lotacao, preco). Lança se a criação não responder 303.
+export async function criarEvento(base, cookie, dados = {}) {
+  const campos = {
+    nome: `Evento de teste ${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    inicio: paraEntradaLocal(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)),
+    local: 'Local de teste',
+    lotacao: '10',
+    preco: '50,00',
+    ...dados,
+  };
+  const r = await postarForm(base, '/organizador/eventos', campos, cookie);
+  const destino = r.headers.get('location') ?? '';
+  if (r.status !== 303 || !/^\/organizador\/eventos\/evt_/.test(destino)) {
+    throw new Error(`criação de evento falhou: HTTP ${r.status}`);
+  }
+  return destino.split('/').pop();
+}
+
+// Publica o evento (POST /organizador/eventos/:id/publicar). Lança se não responder 303.
+export async function publicarEvento(base, cookie, id) {
+  const r = await postarForm(base, `/organizador/eventos/${id}/publicar`, {}, cookie);
+  if (r.status !== 303) throw new Error(`publicação de ${id} falhou: HTTP ${r.status}`);
 }
