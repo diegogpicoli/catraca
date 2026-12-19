@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool } from '../src/db.js';
-import { subirApp, entrar, postarForm, pegar } from './apoio.js';
+import { subirApp, entrar, entrarOrganizador, publicarEvento, criarEvento, postarForm, pegar } from './apoio.js';
 import { SENHA_SEED } from '../src/seed.js';
 
 let app;
@@ -12,7 +12,7 @@ let cookieP;
 before(async () => {
   app = await subirApp();
   base = app.base;
-  cookieA = await entrar(base, 'organizador.a@example.com', SENHA_SEED);
+  cookieA = await entrarOrganizador(base, 'a');
   cookieP = await entrar(base, 'participante@example.com', SENHA_SEED);
 });
 
@@ -31,11 +31,9 @@ async function criar(extra = {}) {
     preco: '45,50',
     ...extra,
   };
-  const r = await postarForm(base, '/organizador/eventos', c, cookieA);
-  assert.equal(r.status, 303);
-  return { ...c, id: r.headers.get('location').split('/').pop() };
+  return { ...c, id: await criarEvento(base, cookieA, c) };
 }
-const publicar = (id) => postarForm(base, `/organizador/eventos/${id}/publicar`, {}, cookieA);
+const publicar = (id) => publicarEvento(base, cookieA, id);
 
 test('GET / continua com título Catraca e navegação, para visitante', async () => {
   const r = await pegar(base, '/');
