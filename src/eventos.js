@@ -2,6 +2,7 @@ import { pool, transacao } from './db.js';
 import { gerarId } from './ids.js';
 import { deEntradaLocal } from './datas.js';
 import { reaisParaCentavos } from './dinheiro.js';
+import { contarOcupadas } from './compras.js';
 
 export const MSG_EVENTO = {
   nome: 'Informe o nome do evento.',
@@ -11,6 +12,9 @@ export const MSG_EVENTO = {
   lotacao: 'A lotação precisa ser um número inteiro de no mínimo 1.',
   preco: 'O preço precisa ser um valor em reais maior que zero.',
 };
+
+export const msgLotacaoAbaixoDasOcupadas = (ocupadas) =>
+  `A lotação não pode ficar menor que as vagas ocupadas (${ocupadas}).`;
 
 const MAX_INTEIRO = 2147483647; // limite do INTEGER do Postgres
 const COLUNAS = 'id, organizador_id, nome, inicio, local, lotacao, preco_cents, status, criado_em';
@@ -83,10 +87,12 @@ export async function buscarDoDono(id, organizadorId) {
   return rows[0] ?? null;
 }
 
-// Atualiza os dados do evento do organizador numa transação: trava a linha (FOR UPDATE) e só então
-// grava. Essa trava é o ponto onde F04 acrescenta a regra "lotação nova não pode ficar abaixo das
-// vagas ocupadas" (R03), sem corrida com compras simultâneas.
-// Devolve a linha atualizada, ou null se o evento não for do organizador.
+// Atualiza os dados do evento do organizador numa transação: trava a linha (FOR UPDATE), a mesma
+// trava das compras, e só então conta as vagas ocupadas e grava. Assim a lotação nova nunca fica
+// abaixo das vagas ocupadas (R03), mesmo com compras simultâneas. O preço novo vale só para as
+// compras seguintes: cada ingresso guarda o seu.
+// Devolve a linha atualizada; null se o evento não for do organizador; ou
+// { erro: 'lotacao_abaixo_ocupadas', ocupadas } sem gravar nada.
 export async function atualizarEvento(id, organizadorId, dados) {
   return transacao(async (client) => {
     const { rows: travado } = await client.query(
@@ -94,6 +100,8 @@ export async function atualizarEvento(id, organizadorId, dados) {
       [id, organizadorId],
     );
     if (travado.length === 0) return null;
+    const ocupadas = await contarOcupadas(id, client);
+    if (dados.lotacao < ocupadas) return { erro: 'lotacao_abaixo_ocupadas', ocupadas };
     const { rows } = await client.query(
       `UPDATE eventos
           SET nome = $3, inicio = $4, local = $5, lotacao = $6, preco_cents = $7
