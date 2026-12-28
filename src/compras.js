@@ -74,12 +74,10 @@ export async function comprar(
     const { decisao, atrasoMs } = decidir(cartao);
     for (let tentativa = 0; tentativa < TENTATIVAS_CODIGO; tentativa += 1) {
       // ON CONFLICT não aborta a transação: com código repetido, sorteia outro.
-      // clock_timestamp(): o atraso conta a partir de agora, não do início da transação
-      // (que pode ter esperado a trava).
       const { rows } = await client.query(
         `INSERT INTO ingressos (id, evento_id, comprador_id, comprador_email, canal, codigo,
                                 preco_cents, cartao_final, gateway_decisao, gateway_resolve_em)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp() + make_interval(secs => $10))
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10))
          ON CONFLICT (codigo) DO NOTHING
          RETURNING *`,
         [
