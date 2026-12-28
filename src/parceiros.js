@@ -2,6 +2,7 @@
 // mesmo núcleo da vitrine (src/compras.js), então os dois canais dividem a mesma lotação (X08).
 // Não lê formulário nem sessão: a identificação é só a chave no cabeçalho X-Api-Key.
 import express from 'express';
+import { pool } from './db.js';
 import { paraIsoComOffset } from './datas.js';
 import { listarVitrine } from './eventos.js';
 import { comprar, validarCartao, vagasDisponiveis } from './compras.js';
@@ -62,6 +63,23 @@ parceiros.post('/events/:eventId/purchases', express.json(), async (req, res) =>
   if (resultado.erro === 'esgotado') return res.status(409).json({ error: 'sold_out' });
   const { id, codigo, status } = resultado.ingresso;
   res.status(202).json({ ticketId: id, code: codigo, status });
+});
+
+// Consulta de ingresso de qualquer canal: o status é o guardado no banco (R09).
+parceiros.get('/tickets/:ticketId', async (req, res) => {
+  const { rows } = await pool.query(
+    'SELECT id, codigo, evento_id, status, checked_in FROM ingressos WHERE id = $1',
+    [req.params.ticketId],
+  );
+  if (rows.length === 0) return res.status(404).json({ error: 'ticket_not_found' });
+  const t = rows[0];
+  res.json({
+    ticketId: t.id,
+    code: t.codigo,
+    eventId: t.evento_id,
+    status: t.status,
+    checkedIn: t.checked_in,
+  });
 });
 
 // Erros das rotas da API: o leitor de JSON (4xx) vira 422; o resto é 500 com o erro no log.

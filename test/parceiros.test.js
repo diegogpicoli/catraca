@@ -4,7 +4,15 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool } from '../src/db.js';
 import { CHAVE_PARCEIRO } from '../src/parceiros.js';
-import { subirApp, entrarOrganizador, criarEvento, publicarEvento } from './apoio.js';
+import {
+  subirApp,
+  comprarNaVitrine,
+  criarEvento,
+  criarParticipante,
+  entrarOrganizador,
+  esperarStatus,
+  publicarEvento,
+} from './apoio.js';
 
 let app;
 let base;
@@ -239,4 +247,62 @@ test('F05: erro inesperado nas rotas vira 500 internal_error em JSON', async () 
   } finally {
     console.error = silencio;
   }
+});
+
+const consultar = (ticketId, opcoes) => api('GET', `/tickets/${ticketId}`, opcoes);
+
+test('F05-C06: consulta de ingresso comprado pela API, com os campos exatos', async () => {
+  const id = await novoEvento();
+  const compra = await comprarApi(id);
+  const r = await consultar(compra.json.ticketId);
+  assert.equal(r.status, 200);
+  assert.match(r.tipo, /application\/json/);
+  assert.deepEqual(Object.keys(r.json).sort(), ['checkedIn', 'code', 'eventId', 'status', 'ticketId']);
+  assert.deepEqual(r.json, {
+    ticketId: compra.json.ticketId,
+    code: compra.json.code,
+    eventId: id,
+    status: 'pending',
+    checkedIn: false,
+  });
+});
+
+test('F05-C06: consulta de ingresso comprado na vitrine (id vem do banco, pelo código)', async () => {
+  const id = await novoEvento();
+  const participante = await criarParticipante(base);
+  const compra = await comprarNaVitrine(base, participante.cookie, id, CARTAO_RAPIDO);
+  assert.equal(compra.status, 303);
+  const { rows } = await pool.query(
+    'SELECT id, codigo FROM ingressos WHERE evento_id = $1 AND comprador_email = $2',
+    [id, participante.email],
+  );
+  assert.equal(rows.length, 1);
+  const r = await consultar(rows[0].id);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json, {
+    ticketId: rows[0].id,
+    code: rows[0].codigo,
+    eventId: id,
+    status: 'pending',
+    checkedIn: false,
+  });
+});
+
+test('F05-C06: o status é o do banco (confirmed) e checkedIn acompanha checked_in', async () => {
+  const id = await novoEvento();
+  const { json } = await comprarApi(id);
+  assert.equal(await esperarStatus(json.ticketId, 'confirmed'), 'confirmed');
+  const confirmado = await consultar(json.ticketId);
+  assert.equal(confirmado.json.status, 'confirmed');
+  assert.equal(confirmado.json.checkedIn, false);
+  await pool.query('UPDATE ingressos SET checked_in = true WHERE id = $1', [json.ticketId]);
+  const marcado = await consultar(json.ticketId);
+  assert.equal(marcado.json.checkedIn, true);
+  assert.equal(marcado.json.status, 'confirmed');
+});
+
+test('F05-C06: ingresso inexistente responde 404 ticket_not_found', async () => {
+  const r = await consultar('tkt_inexistente');
+  assert.equal(r.status, 404);
+  assert.deepEqual(r.json, { error: 'ticket_not_found' });
 });
