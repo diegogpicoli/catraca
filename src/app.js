@@ -5,6 +5,7 @@ import { contas } from './contas.js';
 import { organizador } from './organizador.js';
 import { gestao } from './gestao.js';
 import { vitrine } from './vitrine.js';
+import { ingressos } from './ingressos.js';
 
 // Cria a app Express sem abrir porta (os testes sobem numa porta efêmera).
 export function criarApp() {
@@ -20,6 +21,7 @@ export function criarApp() {
   app.use(carregarUsuario);
 
   app.use(vitrine);
+  app.use(ingressos);
   app.use(contas);
 
   // Toda a área de organizador fica sob /organizador, com a guarda montada uma única vez aqui.
