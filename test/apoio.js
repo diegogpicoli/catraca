@@ -105,3 +105,8 @@ export async function publicarEvento(base, cookie, id) {
   const r = await postarForm(base, `/organizador/eventos/${id}/publicar`, {}, cookie);
   if (r.status !== 303) throw new Error(`publicação de ${id} falhou: HTTP ${r.status}`);
 }
+
+// Compra pela vitrine (POST /eventos/:id/comprar), sem seguir redirecionamento.
+export function comprarNaVitrine(base, cookie, eventoId, cartao) {
+  return postarForm(base, `/eventos/${eventoId}/comprar`, { cartao }, cookie);
+}
