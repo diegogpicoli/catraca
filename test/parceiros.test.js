@@ -11,6 +11,7 @@ import {
   criarParticipante,
   entrarOrganizador,
   esperarStatus,
+  pegar,
   publicarEvento,
 } from './apoio.js';
 
@@ -305,4 +306,123 @@ test('F05-C06: ingresso inexistente responde 404 ticket_not_found', async () => 
   const r = await consultar('tkt_inexistente');
   assert.equal(r.status, 404);
   assert.deepEqual(r.json, { error: 'ticket_not_found' });
+});
+
+// ---- Os dois canais juntos (X08, F05-C05, F05-C07) ----
+
+const CARTAO_RECUSA_LENTA = '4000000000000004';
+const vagasNaApi = async (id) => (await api('GET', '/events')).json.find((e) => e.id === id)?.availableSeats;
+const paginaDoEvento = async (id, cookie) => (await pegar(base, `/eventos/${id}`, cookie)).text();
+
+test('X08: a compra na vitrine reduz availableSeats na API', async () => {
+  const id = await novoEvento({ lotacao: '2' });
+  const participante = await criarParticipante(base);
+  assert.equal(await vagasNaApi(id), 2);
+  const compra = await comprarNaVitrine(base, participante.cookie, id, CARTAO_RAPIDO);
+  assert.equal(compra.status, 303);
+  assert.equal(await vagasNaApi(id), 1);
+});
+
+test('X08: a compra pela API esgota a vitrine, e a recusa do gateway libera a vaga nos dois canais', async () => {
+  const id = await novoEvento({ lotacao: '1' });
+  const participante = await criarParticipante(base);
+  const compra = await comprarApi(id, { buyerEmail: 'lento@example.com', cardNumber: CARTAO_RECUSA_LENTA });
+  assert.equal(compra.status, 202);
+
+  // Pendente ocupa a vaga: a API e a vitrine veem o evento esgotado.
+  assert.equal(await vagasNaApi(id), 0);
+  const outra = await comprarApi(id);
+  assert.equal(outra.status, 409);
+  assert.deepEqual(outra.json, { error: 'sold_out' });
+  assert.match(await paginaDoEvento(id, participante.cookie), /Ingressos esgotados/);
+  const naVitrine = await comprarNaVitrine(base, participante.cookie, id, CARTAO_RAPIDO);
+  assert.equal(naVitrine.status, 409);
+
+  // A recusa libera a vaga nos dois canais.
+  assert.equal(await esperarStatus(compra.json.ticketId, 'declined'), 'declined');
+  assert.equal((await consultar(compra.json.ticketId)).json.status, 'declined');
+  assert.equal(await vagasNaApi(id), 1);
+  const pagina = await paginaDoEvento(id, participante.cookie);
+  assert.doesNotMatch(pagina, /Ingressos esgotados/);
+  assert.match(pagina, /Comprar/);
+  const depois = await comprarApi(id);
+  assert.equal(depois.status, 202);
+});
+
+test('F05-C07: compra pela API com o e-mail de uma conta não aparece em "Meus ingressos"', async () => {
+  const id = await novoEvento();
+  const participante = await criarParticipante(base);
+  const compra = await comprarApi(id, { buyerEmail: participante.email, cardNumber: CARTAO_RAPIDO });
+  assert.equal(compra.status, 202);
+  const { rows } = await pool.query('SELECT comprador_id, comprador_email FROM ingressos WHERE id = $1', [
+    compra.json.ticketId,
+  ]);
+  assert.equal(rows[0].comprador_id, null);
+  assert.equal(rows[0].comprador_email, participante.email);
+
+  const pagina = await pegar(base, '/meus-ingressos', participante.cookie);
+  assert.equal(pagina.status, 200);
+  assert.doesNotMatch(await pagina.text(), new RegExp(compra.json.code));
+
+  // A compra da vitrine, essa sim, aparece.
+  const outro = await novoEvento();
+  assert.equal((await comprarNaVitrine(base, participante.cookie, outro, CARTAO_RAPIDO)).status, 303);
+  const { rows: meus } = await pool.query(
+    'SELECT codigo FROM ingressos WHERE evento_id = $1 AND comprador_id IS NOT NULL',
+    [outro],
+  );
+  const depois = await (await pegar(base, '/meus-ingressos', participante.cookie)).text();
+  assert.match(depois, new RegExp(meus[0].codigo));
+  assert.doesNotMatch(depois, new RegExp(compra.json.code));
+});
+
+const ocupadasNoBanco = async (id) =>
+  (
+    await pool.query(
+      "SELECT count(*)::int AS n FROM ingressos WHERE evento_id = $1 AND status IN ('pending', 'confirmed')",
+      [id],
+    )
+  ).rows[0].n;
+
+const contar = (codigos) => codigos.reduce((m, c) => m.set(c, (m.get(c) ?? 0) + 1), new Map());
+
+test('F05-C05, R07: 30 compras simultâneas pela API em 5 rodadas dão 5 respostas 202 e 25 respostas 409 em cada', async () => {
+  for (let rodada = 1; rodada <= 5; rodada += 1) {
+    const id = await novoEvento({ lotacao: '5' });
+    const respostas = await Promise.all(
+      Array.from({ length: 30 }, (_, i) =>
+        comprarApi(id, { buyerEmail: `carga${i}@example.com`, cardNumber: CARTAO_RAPIDO }),
+      ),
+    );
+    const por = contar(respostas.map((r) => r.status));
+    assert.equal(por.get(202), 5, `rodada ${rodada}: 202`);
+    assert.equal(por.get(409), 25, `rodada ${rodada}: 409`);
+    assert.equal(por.size, 2, `rodada ${rodada}: só 202 e 409`);
+    for (const r of respostas.filter((x) => x.status === 409)) assert.deepEqual(r.json, { error: 'sold_out' });
+    assert.equal(await ingressosDe(id), 5, `rodada ${rodada}: ingressos`);
+    assert.equal(await ocupadasNoBanco(id), 5, `rodada ${rodada}: vagas ocupadas`);
+    assert.equal(await vagasNaApi(id), 0);
+  }
+});
+
+test('F05-C05, R07: rajada mista, 15 compras na vitrine e 15 pela API aceitam exatamente 5 no total', async () => {
+  const id = await novoEvento({ lotacao: '5' });
+  const participantes = await Promise.all(Array.from({ length: 15 }, () => criarParticipante(base)));
+  const [vitrine, parceiros] = await Promise.all([
+    Promise.all(participantes.map((p) => comprarNaVitrine(base, p.cookie, id, CARTAO_RAPIDO))),
+    Promise.all(Array.from({ length: 15 }, () => comprarApi(id))),
+  ]);
+  const naVitrine = vitrine.filter((r) => r.status === 303).length;
+  const naApi = parceiros.filter((r) => r.status === 202).length;
+  assert.equal(naVitrine + naApi, 5);
+  assert.equal(vitrine.filter((r) => r.status === 409).length, 15 - naVitrine);
+  assert.equal(parceiros.filter((r) => r.status === 409).length, 15 - naApi);
+  assert.equal(await ingressosDe(id), 5);
+  assert.equal(await ocupadasNoBanco(id), 5);
+  const { rows } = await pool.query(
+    'SELECT canal, count(*)::int AS n FROM ingressos WHERE evento_id = $1 GROUP BY canal',
+    [id],
+  );
+  assert.equal(rows.find((l) => l.canal === 'vitrine')?.n ?? 0, naVitrine);
+  assert.equal(rows.find((l) => l.canal === 'api')?.n ?? 0, naApi);
 });
