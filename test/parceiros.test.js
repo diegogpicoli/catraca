@@ -39,6 +39,14 @@ async function novoEvento(dados = {}, { publicar = true } = {}) {
 
 const CARTAO_RAPIDO = '4000000000000001';
 
+// Os arquivos de teste rodam em paralelo no mesmo banco e qualquer um deles pode aplicar as
+// respostas vencidas do gateway. Todo teste que observa o ingresso pendente o segura logo após a
+// compra (adiar) e só antecipa a resposta quando quer ver o resultado (antecipar).
+const adiar = (ticketId) =>
+  pool.query("UPDATE ingressos SET gateway_resolve_em = now() + interval '1 hour' WHERE id = $1", [ticketId]);
+const antecipar = (ticketId) =>
+  pool.query('UPDATE ingressos SET gateway_resolve_em = now() WHERE id = $1', [ticketId]);
+
 // Chamada à API de parceiros. `chave` troca o cabeçalho X-Api-Key (undefined = chave certa,
 // null = sem cabeçalho); `corpo` é objeto (vira JSON) ou texto cru; `tipo` troca o Content-Type.
 async function api(metodo, caminho, { chave, corpo, tipo = 'application/json' } = {}) {
@@ -150,6 +158,7 @@ test('F05-C03: compra válida responde 202 com ticketId, code e status pending, 
   const r = await comprarApi(id, { buyerEmail: 'T1@Example.com', cardNumber: '4000000000000003' });
   assert.ok(Date.now() - antes < 1000);
   assert.equal(r.status, 202);
+  await adiar(r.json.ticketId);
   assert.match(r.tipo, /application\/json/);
   assert.deepEqual(Object.keys(r.json).sort(), ['code', 'status', 'ticketId']);
   assert.equal(r.json.status, 'pending');
@@ -255,6 +264,7 @@ const consultar = (ticketId, opcoes) => api('GET', `/tickets/${ticketId}`, opcoe
 test('F05-C06: consulta de ingresso comprado pela API, com os campos exatos', async () => {
   const id = await novoEvento();
   const compra = await comprarApi(id);
+  await adiar(compra.json.ticketId);
   const r = await consultar(compra.json.ticketId);
   assert.equal(r.status, 200);
   assert.match(r.tipo, /application\/json/);
@@ -278,6 +288,7 @@ test('F05-C06: consulta de ingresso comprado na vitrine (id vem do banco, pelo c
     [id, participante.email],
   );
   assert.equal(rows.length, 1);
+  await adiar(rows[0].id);
   const r = await consultar(rows[0].id);
   assert.equal(r.status, 200);
   assert.deepEqual(r.json, {
@@ -328,6 +339,7 @@ test('X08: a compra pela API esgota a vitrine, e a recusa do gateway libera a va
   const participante = await criarParticipante(base);
   const compra = await comprarApi(id, { buyerEmail: 'lento@example.com', cardNumber: CARTAO_RECUSA_LENTA });
   assert.equal(compra.status, 202);
+  await adiar(compra.json.ticketId);
 
   // Pendente ocupa a vaga: a API e a vitrine veem o evento esgotado.
   assert.equal(await vagasNaApi(id), 0);
@@ -339,6 +351,7 @@ test('X08: a compra pela API esgota a vitrine, e a recusa do gateway libera a va
   assert.equal(naVitrine.status, 409);
 
   // A recusa libera a vaga nos dois canais.
+  await antecipar(compra.json.ticketId);
   assert.equal(await esperarStatus(compra.json.ticketId, 'declined'), 'declined');
   assert.equal((await consultar(compra.json.ticketId)).json.status, 'declined');
   assert.equal(await vagasNaApi(id), 1);
