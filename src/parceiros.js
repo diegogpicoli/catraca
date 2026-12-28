@@ -2,6 +2,9 @@
 // mesmo núcleo da vitrine (src/compras.js), então os dois canais dividem a mesma lotação (X08).
 // Não lê formulário nem sessão: a identificação é só a chave no cabeçalho X-Api-Key.
 import express from 'express';
+import { paraIsoComOffset } from './datas.js';
+import { listarVitrine } from './eventos.js';
+import { vagasDisponiveis } from './compras.js';
 
 // Valor de desenvolvimento documentado no README; o produto é local, então a chave é fixa.
 export const CHAVE_PARCEIRO = 'catraca-parceiro-dev';
@@ -14,6 +17,21 @@ parceiros.use((req, res, next) => {
     return res.status(401).json({ error: 'unauthorized' });
   }
   next();
+});
+
+// Eventos à venda (publicados), por início. Os cancelados já ficam de fora: só publicado entra.
+parceiros.get('/events', async (req, res) => {
+  const eventos = await listarVitrine();
+  const vagas = await Promise.all(eventos.map((e) => vagasDisponiveis(e)));
+  res.json(
+    eventos.map((e, i) => ({
+      id: e.id,
+      name: e.nome,
+      startsAt: paraIsoComOffset(e.inicio),
+      priceCents: e.preco_cents,
+      availableSeats: vagas[i],
+    })),
+  );
 });
 
 // Erros das rotas da API: o leitor de JSON (4xx) vira 422; o resto é 500 com o erro no log.
