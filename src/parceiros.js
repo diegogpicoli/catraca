@@ -4,7 +4,7 @@
 import express from 'express';
 import { paraIsoComOffset } from './datas.js';
 import { listarVitrine } from './eventos.js';
-import { vagasDisponiveis } from './compras.js';
+import { comprar, validarCartao, vagasDisponiveis } from './compras.js';
 
 // Valor de desenvolvimento documentado no README; o produto é local, então a chave é fixa.
 export const CHAVE_PARCEIRO = 'catraca-parceiro-dev';
@@ -32,6 +32,36 @@ parceiros.get('/events', async (req, res) => {
       availableSeats: vagas[i],
     })),
   );
+});
+
+const EMAIL_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Corpo da compra: devolve { email, cartao } (e-mail em minúsculas, cartão com 16 dígitos) ou null.
+function lerCompra(corpo) {
+  if (corpo === null || typeof corpo !== 'object' || Array.isArray(corpo)) return null;
+  const { buyerEmail, cardNumber } = corpo;
+  if (typeof buyerEmail !== 'string' || !EMAIL_VALIDO.test(buyerEmail)) return null;
+  const cartao = validarCartao(cardNumber);
+  if (!cartao) return null;
+  return { email: buyerEmail.toLowerCase(), cartao };
+}
+
+// Compra pela API (R06): o corpo é validado antes de olhar o evento (422, 404, 409, nesta ordem).
+// `comprador_id` fica nulo: o ingresso não é de nenhuma conta, mesmo com o e-mail de uma (F05-C07).
+parceiros.post('/events/:eventId/purchases', express.json(), async (req, res) => {
+  const compra = lerCompra(req.body);
+  if (!compra) return res.status(422).json({ error: 'invalid_request' });
+  const resultado = await comprar({
+    eventoId: req.params.eventId,
+    compradorId: null,
+    compradorEmail: compra.email,
+    canal: 'api',
+    cartao: compra.cartao,
+  });
+  if (resultado.erro === 'indisponivel') return res.status(404).json({ error: 'event_not_available' });
+  if (resultado.erro === 'esgotado') return res.status(409).json({ error: 'sold_out' });
+  const { id, codigo, status } = resultado.ingresso;
+  res.status(202).json({ ticketId: id, code: codigo, status });
 });
 
 // Erros das rotas da API: o leitor de JSON (4xx) vira 422; o resto é 500 com o erro no log.

@@ -125,3 +125,118 @@ test('F05-C02: a listagem vem ordenada por início', async () => {
   const inicios = json.map((e) => e.startsAt);
   assert.deepEqual(inicios, [...inicios].sort());
 });
+
+const compraValida = (sufixo = '') => ({
+  buyerEmail: `parceiro${sufixo}.${Math.random().toString(36).slice(2, 8)}@example.com`,
+  cardNumber: CARTAO_RAPIDO,
+});
+const comprarApi = (eventoId, corpo = compraValida(), opcoes = {}) =>
+  api('POST', `/events/${eventoId}/purchases`, { corpo, ...opcoes });
+const ingressosDe = async (eventoId) =>
+  (await pool.query('SELECT count(*)::int AS n FROM ingressos WHERE evento_id = $1', [eventoId])).rows[0].n;
+
+test('F05-C03: compra válida responde 202 com ticketId, code e status pending, sem esperar o gateway', async () => {
+  const id = await novoEvento();
+  const antes = Date.now();
+  const r = await comprarApi(id, { buyerEmail: 'T1@Example.com', cardNumber: '4000000000000003' });
+  assert.ok(Date.now() - antes < 1000);
+  assert.equal(r.status, 202);
+  assert.match(r.tipo, /application\/json/);
+  assert.deepEqual(Object.keys(r.json).sort(), ['code', 'status', 'ticketId']);
+  assert.equal(r.json.status, 'pending');
+  const { rows } = await pool.query('SELECT * FROM ingressos WHERE id = $1', [r.json.ticketId]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].evento_id, id);
+  assert.equal(rows[0].codigo, r.json.code);
+  assert.equal(rows[0].canal, 'api');
+  assert.equal(rows[0].comprador_id, null);
+  assert.equal(rows[0].comprador_email, 't1@example.com');
+  assert.equal(rows[0].status, 'pending');
+  assert.equal(rows[0].cartao_final, '0003');
+});
+
+test('F05-C04: cada corpo inválido responde 422 invalid_request e não cria ingresso', async () => {
+  const id = await novoEvento();
+  const ok = compraValida();
+  const casos = [
+    ['sem buyerEmail', { cardNumber: ok.cardNumber }],
+    ['sem cardNumber', { buyerEmail: ok.buyerEmail }],
+    ['e-mail sem arroba', { ...ok, buyerEmail: 'semarroba' }],
+    ['e-mail sem ponto no domínio', { ...ok, buyerEmail: 'a@b' }],
+    ['e-mail com espaço', { ...ok, buyerEmail: 'a b@example.com' }],
+    ['e-mail que não é texto', { ...ok, buyerEmail: 42 }],
+    ['cartão curto', { ...ok, cardNumber: '123' }],
+    ['cartão com letras', { ...ok, cardNumber: '40000000000000ab' }],
+    ['cartão que não é texto', { ...ok, cardNumber: 4000000000000001 }],
+    ['cartão com 17 dígitos', { ...ok, cardNumber: '40000000000000011' }],
+    ['JSON malformado', '{"buyerEmail": '],
+    ['corpo vazio', ''],
+    ['JSON que é array', []],
+    ['JSON que é texto', '"texto"'],
+    ['JSON null', 'null'],
+    ['objeto vazio', {}],
+  ];
+  for (const [nome, corpo] of casos) {
+    const r = await comprarApi(id, corpo);
+    assert.equal(r.status, 422, nome);
+    assert.deepEqual(r.json, { error: 'invalid_request' }, nome);
+    assert.match(r.tipo, /application\/json/, nome);
+  }
+  const semTipo = await comprarApi(id, JSON.stringify(ok), { tipo: null });
+  assert.equal(semTipo.status, 422);
+  const tipoErrado = await comprarApi(id, JSON.stringify(ok), { tipo: 'text/plain' });
+  assert.equal(tipoErrado.status, 422);
+  const form = await comprarApi(id, `buyerEmail=${ok.buyerEmail}&cardNumber=${ok.cardNumber}`, {
+    tipo: 'application/x-www-form-urlencoded',
+  });
+  assert.equal(form.status, 422);
+  assert.equal(await ingressosDe(id), 0);
+});
+
+test('F05-C04: o corpo é validado antes do evento (422 num evento inexistente, rascunho ou esgotado)', async () => {
+  const rascunho = await novoEvento({}, { publicar: false });
+  const esgotado = await novoEvento({ lotacao: '1' });
+  assert.equal((await comprarApi(esgotado)).status, 202);
+  const invalido = { buyerEmail: 'a@example.com', cardNumber: '123' };
+  for (const id of ['evt_inexistente', rascunho, esgotado]) {
+    const r = await comprarApi(id, invalido);
+    assert.equal(r.status, 422, id);
+    assert.deepEqual(r.json, { error: 'invalid_request' });
+  }
+  const malformado = await comprarApi('evt_inexistente', '{ruim');
+  assert.equal(malformado.status, 422);
+});
+
+test('F05-C04, X07: evento inexistente ou em rascunho responde 404 event_not_available', async () => {
+  const rascunho = await novoEvento({}, { publicar: false });
+  for (const id of ['evt_inexistente', rascunho]) {
+    const r = await comprarApi(id);
+    assert.equal(r.status, 404, id);
+    assert.deepEqual(r.json, { error: 'event_not_available' });
+  }
+  assert.equal(await ingressosDe(rascunho), 0);
+});
+
+test('F05-C04: sem vaga responde 409 sold_out e não cria ingresso', async () => {
+  const id = await novoEvento({ lotacao: '2' });
+  assert.equal((await comprarApi(id)).status, 202);
+  assert.equal((await comprarApi(id)).status, 202);
+  for (let i = 0; i < 3; i += 1) {
+    const r = await comprarApi(id);
+    assert.equal(r.status, 409);
+    assert.deepEqual(r.json, { error: 'sold_out' });
+  }
+  assert.equal(await ingressosDe(id), 2);
+});
+
+test('F05: erro inesperado nas rotas vira 500 internal_error em JSON', async () => {
+  const silencio = console.error;
+  console.error = () => {};
+  try {
+    const r = await comprarApi('%00');
+    assert.equal(r.status, 500);
+    assert.deepEqual(r.json, { error: 'internal_error' });
+  } finally {
+    console.error = silencio;
+  }
+});
