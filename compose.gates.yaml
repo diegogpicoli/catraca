@@ -25,3 +25,5 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://catraca:catraca@db:5432/catraca
+      # Só nos testes: encurta o atraso do gateway simulado. O produto não define (escala 1).
+      GATEWAY_ESCALA_ATRASO: "0.01"

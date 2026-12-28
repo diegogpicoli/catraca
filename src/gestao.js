@@ -2,7 +2,13 @@ import express from 'express';
 import { esc, pagina } from './html.js';
 import { formatarData, paraEntradaLocal } from './datas.js';
 import { formatarReais, centavosParaEntrada } from './dinheiro.js';
-import { atualizarEvento, buscarDoDono, publicarEvento, validarEvento } from './eventos.js';
+import {
+  atualizarEvento,
+  buscarDoDono,
+  msgLotacaoAbaixoDasOcupadas,
+  publicarEvento,
+  validarEvento,
+} from './eventos.js';
 import { eventoNaoEncontrado, formularioEvento } from './evento-html.js';
 
 // Página de gestão de um evento (R04): GET /organizador/eventos/:id, montada por seções.
@@ -99,6 +105,15 @@ gestao.post('/organizador/eventos/:id/editar', eventoDoDono, async (req, res) =>
   }
   const atualizado = await atualizarEvento(req.evento.id, req.usuario.id, dados);
   if (!atualizado) return eventoNaoEncontrado(req, res);
+  if (atualizado.erro === 'lotacao_abaixo_ocupadas') {
+    return renderizarGestao(req, res, {
+      status: 422,
+      contexto: {
+        errosEdicao: [msgLotacaoAbaixoDasOcupadas(atualizado.ocupadas)],
+        valoresEdicao: valores,
+      },
+    });
+  }
   res.redirect(303, `/organizador/eventos/${req.evento.id}`);
 });
 

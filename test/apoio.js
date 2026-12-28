@@ -4,6 +4,8 @@ import { criarApp } from '../src/app.js';
 import { migrar } from '../src/migrar.js';
 import { semear, SENHA_SEED } from '../src/seed.js';
 import { paraEntradaLocal } from '../src/datas.js';
+import { pool } from '../src/db.js';
+import { processarRespostas } from '../src/gateway.js';
 
 export const NOME_COOKIE = 'catraca_sessao';
 
@@ -104,4 +106,21 @@ export async function criarEvento(base, cookie, dados = {}) {
 export async function publicarEvento(base, cookie, id) {
   const r = await postarForm(base, `/organizador/eventos/${id}/publicar`, {}, cookie);
   if (r.status !== 303) throw new Error(`publicação de ${id} falhou: HTTP ${r.status}`);
+}
+
+// Compra pela vitrine (POST /eventos/:id/comprar), sem seguir redirecionamento.
+export function comprarNaVitrine(base, cookie, eventoId, cartao) {
+  return postarForm(base, `/eventos/${eventoId}/comprar`, { cartao }, cookie);
+}
+
+// Aplica as respostas vencidas do gateway e consulta o banco até o ingresso chegar em `status` ou o
+// tempo acabar. Devolve o último status lido (o teste compara).
+export async function esperarStatus(ticketId, status, ms = 5_000) {
+  const fim = Date.now() + ms;
+  for (;;) {
+    await processarRespostas();
+    const { rows } = await pool.query('SELECT status FROM ingressos WHERE id = $1', [ticketId]);
+    if (rows[0]?.status === status || Date.now() >= fim) return rows[0]?.status;
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }
