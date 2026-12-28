@@ -290,3 +290,21 @@ test('participante recebe 403 e visitante vai para a entrada, sem gravar', async
   assert.match(rv.headers.get('location'), /^\/entrar/);
   assert.deepEqual(await estado(ingresso.id), { status: 'confirmed', checked_in: false });
 });
+
+// ---- Simultâneos e canais, pela rota ----
+
+test('pela rota: 10 envios simultâneos do mesmo código dão uma Entrada liberada e nove Ingresso já utilizado', async () => {
+  const evento = await novoEvento();
+  const ingresso = await novoIngresso(evento.id);
+  const respostas = await Promise.all(Array.from({ length: 10 }, () => enviar(evento.id, ingresso.codigo)));
+  const mensagens = await Promise.all(respostas.map(async (r) => mensagemDaPagina(await r.text())));
+  assert.equal(mensagens.filter((m) => m === 'Entrada liberada').length, 1);
+  assert.equal(mensagens.filter((m) => m === 'Ingresso já utilizado').length, 9);
+});
+
+test('pela rota: ingresso do canal api passa como o da vitrine', async () => {
+  const evento = await novoEvento();
+  const ingresso = await novoIngresso(evento.id, 'confirmed', { canal: 'api' });
+  assert.equal(mensagemDaPagina(await (await enviar(evento.id, ingresso.codigo)).text()), 'Entrada liberada');
+  assert.deepEqual(await estado(ingresso.id), { status: 'confirmed', checked_in: true });
+});
