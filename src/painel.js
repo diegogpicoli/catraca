@@ -15,20 +15,22 @@ export async function calcularPainel(evento, client = pool) {
     `SELECT count(*) FILTER (WHERE status = 'confirmed')::int AS confirmados,
             count(*) FILTER (WHERE status = 'pending')::int AS pendentes,
             count(*) FILTER (WHERE status = 'confirmed' AND checked_in)::int AS checkins,
-            coalesce(sum(preco_cents) FILTER (WHERE status = 'confirmed'), 0)::int AS receita_cents,
+            coalesce(sum(preco_cents) FILTER (WHERE status = 'confirmed'), 0) AS receita_cents,
             count(*) FILTER (WHERE status = 'refunded')::int AS estornados
        FROM ingressos
       WHERE evento_id = $1`,
     [evento.id],
   );
   const r = rows[0];
+  // O sum de INTEGER é BIGINT: o pg o devolve como texto, e um ::int estouraria acima de 2.147.483.647.
+  const receitaCents = Number(r.receita_cents);
   return {
     confirmados: r.confirmados,
     pendentes: r.pendentes,
     checkins: r.checkins,
     vagas: await vagasDisponiveis(evento, client),
-    receitaCents: r.receita_cents,
-    receita: formatarReais(r.receita_cents),
+    receitaCents,
+    receita: formatarReais(receitaCents),
     estornados: r.estornados,
   };
 }

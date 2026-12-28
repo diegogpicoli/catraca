@@ -302,3 +302,21 @@ test('só o dono vê o painel: organizador B, participante e visitante não rece
     }
   }
 });
+
+test('Receita acima do limite do INTEGER do Postgres soma certo e a página responde 200', async () => {
+  // Dois ingressos de R$ 15.000.000,00 (preço que a validação aceita): 3.000.000.000 de centavos.
+  const id = await novoEvento({ lotacao: '5', preco: '15000000,00' });
+  await inserirIngresso(id, { status: 'confirmed', precoCents: 1_500_000_000 });
+  await inserirIngresso(id, { status: 'confirmed', precoCents: 1_500_000_000 });
+  const p = await calcularPainel(await eventoDe(id));
+  assert.equal(p.receitaCents, 3_000_000_000);
+  assert.equal(p.receita, 'R$ 30.000.000,00');
+  assert.deepEqual(await painelNaPagina(id), [
+    'Confirmados: 2',
+    'Pendentes: 0',
+    'Check-ins: 0',
+    'Vagas disponíveis: 3',
+    'Receita: R$ 30.000.000,00',
+    'Estornados: 0',
+  ]);
+});
