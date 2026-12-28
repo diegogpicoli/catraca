@@ -258,3 +258,35 @@ test('pela rota: o código é escapado se aparecesse na página (a mensagem é s
   assert.equal(mensagemDaPagina(html), 'Ingresso inválido para este evento');
   assert.ok(!html.includes('<script>alert(1)</script>'));
 });
+
+// ---- Acesso (F06-C03, X09, R13) ----
+
+test('organizador B recebe 404 sem dados do evento de A, e o ingresso não muda', async () => {
+  const evento = await novoEvento();
+  const ingresso = await novoIngresso(evento.id);
+  const r = await enviar(evento.id, ingresso.codigo, cookieB);
+  assert.equal(r.status, 404);
+  const html = await r.text();
+  assert.ok(html.includes('Evento não encontrado.'));
+  assert.ok(!html.includes(evento.nome));
+  assert.ok(!html.includes(ingresso.codigo));
+  assert.equal(mensagemDaPagina(html), null);
+  assert.deepEqual(await estado(ingresso.id), { status: 'confirmed', checked_in: false });
+  // evento inexistente dá a mesma resposta
+  assert.equal((await enviar('evt_inexistente', 'ABCDEFGH', cookieB)).status, 404);
+  assert.equal((await enviar('evt_inexistente', 'ABCDEFGH', cookieA)).status, 404);
+});
+
+test('participante recebe 403 e visitante vai para a entrada, sem gravar', async () => {
+  const evento = await novoEvento();
+  const ingresso = await novoIngresso(evento.id);
+  const rp = await enviar(evento.id, ingresso.codigo, cookieP);
+  assert.equal(rp.status, 403);
+  const html = await rp.text();
+  assert.ok(html.includes('Acesso negado: esta área é só para organizadores.'));
+  assert.ok(!html.includes(evento.nome));
+  const rv = await enviar(evento.id, ingresso.codigo, null);
+  assert.equal(rv.status, 303);
+  assert.match(rv.headers.get('location'), /^\/entrar/);
+  assert.deepEqual(await estado(ingresso.id), { status: 'confirmed', checked_in: false });
+});
