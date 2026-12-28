@@ -1,22 +1,33 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool } from '../src/db.js';
-import { migrar } from '../src/migrar.js';
-import { semear } from '../src/seed.js';
+import { SENHA_SEED } from '../src/seed.js';
 import { criarEvento, publicarEvento } from '../src/eventos.js';
 import { comprar } from '../src/compras.js';
 import { MSG_CHECKIN, registrarCheckin } from '../src/checkin.js';
+import { subirApp, entrar, postarForm, pegar } from './apoio.js';
 
+let app;
+let base;
 let organizadorId;
+let cookieA;
+let cookieB;
+let cookieP;
 
 before(async () => {
-  await migrar();
-  await semear();
+  app = await subirApp();
+  base = app.base;
   const { rows } = await pool.query("SELECT id FROM usuarios WHERE email = 'organizador.a@example.com'");
   organizadorId = rows[0].id;
+  cookieA = await entrar(base, 'organizador.a@example.com', SENHA_SEED);
+  cookieB = await entrar(base, 'organizador.b@example.com', SENHA_SEED);
+  cookieP = await entrar(base, 'participante@example.com', SENHA_SEED);
 });
 
-after(() => pool.end());
+after(async () => {
+  await app.fechar();
+  await pool.end();
+});
 
 // Cada teste cria os próprios eventos e ingressos e só confere o que criou (os arquivos rodam em
 // paralelo no mesmo banco). Cartão aprovado lento: o gateway nunca resolve durante o teste.
@@ -168,4 +179,82 @@ test('ingresso do canal api passa como o da vitrine', async () => {
   assert.equal(ingresso.comprador_id, null);
   assert.equal(await registrarCheckin(evento.id, ingresso.codigo), 'Entrada liberada');
   assert.equal(await registrarCheckin(evento.id, ingresso.codigo), 'Ingresso já utilizado');
+});
+
+// ---- Pela rota: POST /organizador/eventos/:id/checkin ----
+
+const enviar = (eventoId, codigo, cookie = cookieA) =>
+  postarForm(base, `/organizador/eventos/${eventoId}/checkin`, { codigo }, cookie);
+
+// Mensagem de R10 em <p id="resultado-checkin">, ou null se a página não a tem.
+const mensagemDaPagina = (html) => html.match(/<p id="resultado-checkin">([^<]*)<\/p>/)?.[1] ?? null;
+
+test('a página de gestão tem a seção Check-in com o campo do código e o botão, e ainda as de F03', async () => {
+  const evento = await novoEvento();
+  const r = await pegar(base, `/organizador/eventos/${evento.id}`, cookieA);
+  assert.equal(r.status, 200);
+  const html = await r.text();
+  assert.match(html, /<h2>Check-in<\/h2>/);
+  assert.match(html, new RegExp(`<form method="post" action="/organizador/eventos/${evento.id}/checkin">`));
+  assert.match(html, /<input type="text" name="codigo"/);
+  assert.match(html, /<button type="submit">Registrar entrada<\/button>/);
+  assert.equal(mensagemDaPagina(html), null);
+  // vem depois das seções de F03 (dados, edição, publicação)
+  assert.ok(html.indexOf('id="publicacao"') < html.indexOf('id="checkin"'));
+});
+
+test('a seção Check-in aparece também em evento rascunho e cancelado', async () => {
+  const evento = await novoEvento();
+  await cancelarNoBanco(evento.id);
+  const html = await (await pegar(base, `/organizador/eventos/${evento.id}`, cookieA)).text();
+  assert.match(html, /<h2>Check-in<\/h2>/);
+  assert.ok(html.includes('Registrar entrada'));
+});
+
+test('pela rota: Entrada liberada na primeira vez, Ingresso já utilizado na segunda, na própria página de gestão', async () => {
+  const evento = await novoEvento();
+  const ingresso = await novoIngresso(evento.id);
+  const r1 = await enviar(evento.id, ingresso.codigo);
+  assert.equal(r1.status, 200);
+  const html1 = await r1.text();
+  assert.equal(mensagemDaPagina(html1), 'Entrada liberada');
+  assert.ok(html1.includes('<h1>Evento de check-in</h1>'), 'é a página de gestão do evento');
+  assert.deepEqual(await estado(ingresso.id), { status: 'confirmed', checked_in: true });
+  const r2 = await enviar(evento.id, ingresso.codigo);
+  assert.equal(r2.status, 200);
+  assert.equal(mensagemDaPagina(await r2.text()), 'Ingresso já utilizado');
+});
+
+test('pela rota: as cinco mensagens exatas, sem ponto final', async () => {
+  const evento = await novoEvento();
+  const outro = await novoEvento();
+  const doOutro = await novoIngresso(outro.id);
+  const pendente = await novoIngresso(evento.id, 'pending');
+  const usado = await novoIngresso(evento.id, 'confirmed', { checkedIn: true });
+  const confirmado = await novoIngresso(evento.id);
+  const mensagem = async (e, codigo) => mensagemDaPagina(await (await enviar(e.id, codigo)).text());
+  assert.equal(await mensagem(evento, 'ZZZZZZZZ'), 'Ingresso inválido para este evento');
+  assert.equal(await mensagem(evento, ''), 'Ingresso inválido para este evento');
+  assert.equal(await mensagem(evento, doOutro.codigo), 'Ingresso inválido para este evento');
+  assert.equal(await mensagem(evento, pendente.codigo), 'Ingresso não confirmado');
+  assert.equal(await mensagem(evento, usado.codigo), 'Ingresso já utilizado');
+  assert.equal(await mensagem(evento, confirmado.codigo), 'Entrada liberada');
+  await cancelarNoBanco(evento.id);
+  assert.equal(await mensagem(evento, pendente.codigo), 'Evento cancelado');
+  assert.equal(await mensagem(evento, doOutro.codigo), 'Ingresso inválido para este evento');
+  assert.equal((await estado(doOutro.id)).checked_in, false);
+});
+
+test('pela rota: envio sem o campo codigo é Ingresso inválido para este evento', async () => {
+  const evento = await novoEvento();
+  const r = await postarForm(base, `/organizador/eventos/${evento.id}/checkin`, {}, cookieA);
+  assert.equal(r.status, 200);
+  assert.equal(mensagemDaPagina(await r.text()), 'Ingresso inválido para este evento');
+});
+
+test('pela rota: o código é escapado se aparecesse na página (a mensagem é sempre uma das cinco)', async () => {
+  const evento = await novoEvento();
+  const html = await (await enviar(evento.id, '<script>alert(1)</script>')).text();
+  assert.equal(mensagemDaPagina(html), 'Ingresso inválido para este evento');
+  assert.ok(!html.includes('<script>alert(1)</script>'));
 });

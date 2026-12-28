@@ -1,6 +1,9 @@
 // Check-in (F06, R10): o organizador informa o código de um ingresso na página de gestão do evento
 // e a primeira situação verdadeira, na ordem fixa abaixo, define a mensagem.
+import express from 'express';
 import { transacao } from './db.js';
+import { esc } from './html.js';
+import { eventoDoDono, registrarSecao, renderizarGestao } from './gestao.js';
 
 export const MSG_CHECKIN = Object.freeze({
   invalido: 'Ingresso inválido para este evento',
@@ -41,3 +44,27 @@ export async function registrarCheckin(eventoId, codigo) {
     return MSG_CHECKIN.liberada;
   });
 }
+
+// 40. Check-in: aparece em qualquer status do evento. `contexto.resultadoCheckin` leva a mensagem
+// da última tentativa, quando a página é a resposta de um envio.
+registrarSecao(40, (evento, req, contexto) => {
+  const resultado = contexto.resultadoCheckin
+    ? `\n<p id="resultado-checkin">${esc(contexto.resultadoCheckin)}</p>`
+    : '';
+  return `<section id="checkin">
+<h2>Check-in</h2>
+<form method="post" action="/organizador/eventos/${esc(evento.id)}/checkin">
+<p><label>Código do ingresso <input type="text" name="codigo" autocomplete="off"></label></p>
+<p><button type="submit">Registrar entrada</button></p>
+</form>${resultado}
+</section>`;
+});
+
+export const checkin = express.Router();
+
+// eventoDoDono responde 404 sem dados para evento inexistente ou de outro organizador (R13).
+// A página é montada depois da gravação, para as outras seções já mostrarem o número novo.
+checkin.post('/organizador/eventos/:id/checkin', eventoDoDono, async (req, res) => {
+  const resultadoCheckin = await registrarCheckin(req.evento.id, req.body?.codigo);
+  return renderizarGestao(req, res, { contexto: { resultadoCheckin } });
+});
