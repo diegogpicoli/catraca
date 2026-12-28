@@ -45,6 +45,8 @@ async function novoEvento({ lotacao = 10 } = {}) {
 }
 
 // Compra um ingresso e o põe no status pedido, direto no banco. Devolve a linha de ingressos.
+// A resposta do gateway é adiada em 1 hora: os arquivos de teste rodam em paralelo no mesmo banco,
+// e o processarRespostas() de outro deles não pode mudar o status de um ingresso deste teste.
 async function novoIngresso(eventoId, status = 'confirmed', { canal = 'vitrine', checkedIn = false } = {}) {
   const { ingresso } = await comprar({
     eventoId,
@@ -53,7 +55,9 @@ async function novoIngresso(eventoId, status = 'confirmed', { canal = 'vitrine',
     cartao: CARTAO,
   });
   const { rows } = await pool.query(
-    'UPDATE ingressos SET status = $2, checked_in = $3 WHERE id = $1 RETURNING *',
+    `UPDATE ingressos
+        SET status = $2, checked_in = $3, gateway_resolve_em = now() + interval '1 hour'
+      WHERE id = $1 RETURNING *`,
     [ingresso.id, status, checkedIn],
   );
   return rows[0];
