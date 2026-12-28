@@ -42,13 +42,16 @@ async function novoEvento({ lotacao = '5', preco = '100,00', publicar = true } =
   return id;
 }
 
-// Grava um ingresso direto no banco (compra, check-in e estorno são de outras features).
+// Grava um ingresso direto no banco (compra, check-in e estorno são de outras features). A resposta
+// do gateway fica uma hora à frente: os arquivos de teste rodam em paralelo no mesmo banco, e
+// quem chamar processarRespostas() nesse instante confirmaria um pendente que o teste espera pendente.
 async function inserirIngresso(eventoId, { status = 'confirmed', precoCents = 10000, canal = 'vitrine', checkedIn = false } = {}) {
   const codigo = gerarCodigo();
   await pool.query(
     `INSERT INTO ingressos (id, evento_id, comprador_id, comprador_email, canal, codigo, status,
                             preco_cents, cartao_final, gateway_decisao, gateway_resolve_em, checked_in)
-     VALUES ($1, $2, NULL, 'painel@example.com', $3, $4, $5, $6, '0001', 'aprovar', now(), $7)`,
+     VALUES ($1, $2, NULL, 'painel@example.com', $3, $4, $5, $6, '0001', 'aprovar',
+            now() + interval '1 hour', $7)`,
     [gerarId('tkt'), eventoId, canal, codigo, status, precoCents, checkedIn],
   );
   return codigo;
@@ -224,6 +227,11 @@ test('compra pendente conta em Pendentes e ocupa vaga; recusada não aparece', a
   assert.equal(lento.status, 303);
   const recusada = await comprarNaVitrine(base, participante.cookie, id, '4111111111110002');
   assert.equal(recusada.status, 303);
+  // Nos gates o 0003 vence em cerca de 300 ms: a resposta dele é adiada já, para ele seguir pendente.
+  await pool.query(
+    "UPDATE ingressos SET gateway_resolve_em = now() + interval '1 hour' WHERE evento_id = $1 AND cartao_final = '0003'",
+    [id],
+  );
   const { rows } = await pool.query(
     "SELECT id FROM ingressos WHERE evento_id = $1 AND cartao_final = '0002'",
     [id],
