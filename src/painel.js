@@ -3,6 +3,8 @@
 import { pool } from './db.js';
 import { formatarReais } from './dinheiro.js';
 import { vagasDisponiveis } from './compras.js';
+import { esc } from './html.js';
+import { registrarSecao } from './gestao.js';
 
 // Números do evento, na ordem de exibição. `evento` é a linha de eventos (id, status, lotacao).
 // A consulta não filtra por canal nem por comprador: vitrine e API contam igual (R12).
@@ -30,3 +32,23 @@ export async function calcularPainel(evento, client = pool) {
     estornados: r.estornados,
   };
 }
+
+// 50. Painel: título e uma lista com um item por número, no formato `Rótulo: valor`. Aparece em
+// qualquer status do evento. A página já passa por eventoDoDono (F03), então só o dono a vê (R13).
+registrarSecao(50, async (evento) => {
+  const p = await calcularPainel(evento);
+  const itens = [
+    ['Confirmados', p.confirmados],
+    ['Pendentes', p.pendentes],
+    ['Check-ins', p.checkins],
+    ['Vagas disponíveis', p.vagas],
+    ['Receita', p.receita],
+    ['Estornados', p.estornados],
+  ];
+  return `<section id="painel-evento">
+<h2>Painel</h2>
+<ul id="painel">
+${itens.map(([rotulo, valor]) => `<li>${esc(rotulo)}: ${esc(valor)}</li>`).join('\n')}
+</ul>
+</section>`;
+});

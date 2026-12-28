@@ -6,6 +6,7 @@ import { organizador } from './organizador.js';
 import { gestao } from './gestao.js';
 import { vitrine } from './vitrine.js';
 import { ingressos } from './ingressos.js';
+import './painel.js';
 
 // Cria a app Express sem abrir porta (os testes sobem numa porta efêmera).
 export function criarApp() {
