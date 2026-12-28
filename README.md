@@ -18,7 +18,10 @@ Não há `.env`, variável de ambiente nem chave externa a configurar.
 ## Endereços
 
 - `$WEB` = `http://localhost:3000`
-- `$API` = `http://localhost:3000` (rotas da API de parceiros em `/api/partner/...`, a completar em F05)
+- `$API` = `http://localhost:3000`, com a API de parceiros em `/api/partner/...`:
+  - `GET $API/api/partner/events`: eventos à venda (`id`, `name`, `startsAt`, `priceCents`, `availableSeats`);
+  - `POST $API/api/partner/events/{eventId}/purchases`: compra, com corpo JSON `{"buyerEmail", "cardNumber"}`; responde `202` com `ticketId`, `code` e `status`;
+  - `GET $API/api/partner/tickets/{ticketId}`: consulta de ingresso (`ticketId`, `code`, `eventId`, `status`, `checkedIn`).
 - Saúde: `http://localhost:3000/saude`
 
 ## Credenciais
@@ -31,7 +34,13 @@ Contas criadas pela seed (valores locais de desenvolvimento, sem valor de segred
 | Organizador B | `organizador.b@example.com` | `catraca123` | organizador |
 | Participante | `participante@example.com` | `catraca123` | participante |
 
-Chave de parceiro (`X-Api-Key`): a completar em F05.
+Chave de parceiro, enviada no cabeçalho `X-Api-Key` das três rotas da API (sem ela, ou com outra, a resposta é `401`):
+
+```bash
+curl -s -H "X-Api-Key: catraca-parceiro-dev" "$API/api/partner/events"
+```
+
+A chave `catraca-parceiro-dev` é um valor local de desenvolvimento, sem valor de segredo real.
 
 ## Mapa dos artefatos
 
@@ -56,5 +65,6 @@ Chave de parceiro (`X-Api-Key`): a completar em F05.
   - *Por quê:* as compras simultâneas do mesmo evento são serializadas no banco, então a segunda só conta depois do commit da primeira. Não há contador desnormalizado que possa divergir dos ingressos.
 - **Como o gateway assíncrono foi construído (F04):** a compra grava junto com o ingresso a decisão (pelo final do cartão) e o instante da resposta, e responde sem esperar; um aplicador dentro da aplicação roda a cada 250 ms e aplica as respostas vencidas só em ingressos ainda `pending` (`WHERE status = 'pending'`), então uma resposta tardia não muda um ingresso que já saiu desse status. A variável `GATEWAY_ESCALA_ATRASO` encurta o atraso e existe só para os testes: o `compose.gates.yaml` a define, o produto não (escala 1, os tempos de R08).
   - *Por quê:* como a resposta pendente está no banco, ela sobrevive a reinício, e não é preciso fila nem outro serviço.
-- API de parceiros e chave: a completar em F05.
+- **API de parceiros e chave (F05):** a API reusa o núcleo de compra da vitrine (`src/compras.js`), com `canal` igual a `api` e sem conta de comprador, então os dois canais dividem a mesma lotação e a garantia de R07 vale para os dois. A chave é uma só e fixa (`catraca-parceiro-dev`), checada antes de qualquer leitura do corpo, e as rotas não leem sessão nem formulário. As falhas seguem a ordem chave (`401`), corpo (`422`), evento (`404`) e vaga (`409`).
+  - *Por quê:* o produto é local e nenhum critério pede mais de uma chave, então uma chave fixa documentada basta; reusar o núcleo evita que vitrine e API divirjam na contagem de vagas.
 - Processo de avaliação por agentes e o que ele mostrou: a completar ao fim das waves.
