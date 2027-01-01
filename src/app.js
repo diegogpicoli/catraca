@@ -7,11 +7,14 @@ import { gestao } from './gestao.js';
 import { checkin } from './checkin.js';
 import { vitrine } from './vitrine.js';
 import { ingressos } from './ingressos.js';
+import { parceiros } from './parceiros.js';
 
 // Cria a app Express sem abrir porta (os testes sobem numa porta efêmera).
 export function criarApp() {
   const app = express();
   app.disable('x-powered-by');
+  // A API de parceiros não lê formulário nem sessão: entra antes dos dois.
+  app.use('/api/partner', parceiros);
   app.use(express.urlencoded({ extended: false }));
 
   app.get('/saude', async (req, res) => {
