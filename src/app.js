@@ -8,6 +8,7 @@ import { checkin } from './checkin.js';
 import { vitrine } from './vitrine.js';
 import { ingressos } from './ingressos.js';
 import { parceiros } from './parceiros.js';
+import './painel.js';
 
 // Cria a app Express sem abrir porta (os testes sobem numa porta efêmera).
 export function criarApp() {
