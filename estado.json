@@ -7,6 +7,6 @@
     { "id": "F05", "nome": "API de parceiros", "wave": "W5", "status": "concluida", "relatorio": "features/F05/avaliacoes/2026-12-28-2005-c77c3b0.md" },
     { "id": "F06", "nome": "Check-in", "wave": "W5", "status": "concluida", "relatorio": "features/F06/avaliacoes/2026-12-28-2010-ab252a4.md" },
     { "id": "F07", "nome": "Painel do evento", "wave": "W5", "status": "concluida", "relatorio": "features/F07/avaliacoes/2026-12-28-2014-de083c3.md" },
-    { "id": "F08", "nome": "Cancelamento de evento", "wave": "W6", "status": "pendente", "relatorio": null }
+    { "id": "F08", "nome": "Cancelamento de evento", "wave": "W6", "status": "concluida", "relatorio": "features/F08/avaliacoes/2027-01-02-0723-a4d8d4d.md" }
   ]
 }
