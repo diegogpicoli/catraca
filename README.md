@@ -55,6 +55,7 @@ A chave `catraca-parceiro-dev` é um valor local de desenvolvimento, sem valor d
 | Checagem de rastreabilidade | `scripts/rastreabilidade.mjs` |
 | Código e migrações | `src/`, `db/migrations/` |
 | Testes | `test/` |
+| PRs da wave paralela (W5) | [F05, API de parceiros: PR 5](https://github.com/diegogpicoli/catraca/pull/5), [F06, check-in: PR 6](https://github.com/diegogpicoli/catraca/pull/6) e [F07, painel: PR 7](https://github.com/diegogpicoli/catraca/pull/7) |
 
 ## Decisões
 
