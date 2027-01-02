@@ -587,3 +587,118 @@ test('respostas entregues no meio do cancelamento: nenhum dos dois falha', async
     }
   }
 });
+
+// ---- As features juntas, pela rota (X13 a X17) ----
+
+const consultarNaApi = async (ticketId) => {
+  const r = await fetch(`${base}/api/partner/tickets/${ticketId}`, {
+    headers: { 'x-api-key': 'catraca-parceiro-dev' },
+  });
+  return r.json();
+};
+const idsNaApi = async () => {
+  const r = await fetch(`${base}/api/partner/events`, { headers: { 'x-api-key': 'catraca-parceiro-dev' } });
+  return (await r.json()).map((e) => e.id);
+};
+const painelDe = async (id) => {
+  const lista = /<ul id="painel">([\s\S]*?)<\/ul>/.exec(await paginaDeGestao(id));
+  return [...lista[1].matchAll(/<li>(.*?)<\/li>/g)].map((m) => m[1]);
+};
+const checkinPelaRota = async (eventoId, codigo) => {
+  const r = await postarForm(base, `/organizador/eventos/${eventoId}/checkin`, { codigo }, cookieA);
+  return /<p id="resultado-checkin">([^<]*)<\/p>/.exec(await r.text())?.[1];
+};
+const adiarResposta = (id) =>
+  pool.query("UPDATE ingressos SET gateway_resolve_em = now() + interval '1 hour' WHERE id = $1", [id]);
+
+test('vendas da vitrine e da API e um check-in: depois do cancelamento, tudo reflete', async () => {
+  const evento = await novoEvento({ lotacao: 6 });
+  const doOutroEvento = await inserirIngresso((await novoEvento()).id, { status: 'confirmed' });
+  const { cookie: comprador } = await criarParticipante(base);
+
+  // V1 na vitrine e P1 confirmados, P2 recusado, P3 (pela API) e V2 (na vitrine) pendentes.
+  const naVitrine = async (cartao) => {
+    assert.equal((await comprarNaVitrine(base, comprador, evento.id, cartao)).status, 303);
+    const { rows } = await pool.query(
+      "SELECT id, codigo FROM ingressos WHERE evento_id = $1 AND canal = 'vitrine' ORDER BY criado_em DESC LIMIT 1",
+      [evento.id],
+    );
+    return rows[0];
+  };
+  const naApi = async (cartao) => {
+    const r = await fetch(`${base}/api/partner/events/${evento.id}/purchases`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'catraca-parceiro-dev' },
+      body: JSON.stringify({ buyerEmail: 'parceiro@example.com', cardNumber: cartao }),
+    });
+    assert.equal(r.status, 202);
+    const { ticketId, code } = await r.json();
+    return { id: ticketId, codigo: code };
+  };
+  const v1 = await naVitrine('4000000000000001');
+  const p1 = await naApi('4000000000000001');
+  const p2 = await naApi('4000000000000002');
+  assert.equal(await esperarStatus(v1.id, 'confirmed'), 'confirmed');
+  assert.equal(await esperarStatus(p1.id, 'confirmed'), 'confirmed');
+  assert.equal(await esperarStatus(p2.id, 'declined'), 'declined');
+  assert.equal(await checkinPelaRota(evento.id, p1.codigo), 'Entrada liberada');
+  assert.equal((await consultarNaApi(p1.id)).checkedIn, true);
+  const p3 = await naApi('4000000000000003');
+  await adiarResposta(p3.id);
+  const v2 = await naVitrine('4000000000000004');
+  await adiarResposta(v2.id);
+
+  assert.deepEqual(await painelDe(evento.id), [
+    'Confirmados: 2',
+    'Pendentes: 2',
+    'Check-ins: 1',
+    'Vagas disponíveis: 2',
+    'Receita: R$ 100,00',
+    'Estornados: 0',
+  ]);
+  assert.ok((await idsNaApi()).includes(evento.id));
+
+  assert.equal((await cancelar(evento.id)).status, 303);
+  await vencerRespostas(evento.id);
+  await processarRespostas();
+
+  // Ingressos pela API (X14, X15) e em "Meus ingressos".
+  const statusNaApi = async (i) => (await consultarNaApi(i.id)).status;
+  assert.equal(await statusNaApi(v1), 'refunded');
+  assert.equal(await statusNaApi(p1), 'refunded');
+  assert.equal(await statusNaApi(p2), 'declined');
+  assert.equal(await statusNaApi(p3), 'cancelled');
+  assert.equal(await statusNaApi(v2), 'cancelled');
+  const meus = await (await pegar(base, '/meus-ingressos', comprador)).text();
+  assert.match(meus, new RegExp(`<td>estornado</td><td>${v1.codigo}</td>`));
+  assert.match(meus, new RegExp(`<td>cancelado</td><td>${v2.codigo}</td>`));
+
+  // Fora da vitrine e da API, sem venda (X13, X15).
+  assert.ok(!(await (await pegar(base, '/')).text()).includes(evento.id));
+  assert.equal((await pegar(base, `/eventos/${evento.id}`)).status, 404);
+  assert.ok(!(await idsNaApi()).includes(evento.id));
+  const antes = (await ingressosDo(evento.id)).length;
+  assert.equal((await comprarNaVitrine(base, comprador, evento.id, '4000000000000001')).status, 404);
+  const pelaApi = await comprarNaApi(evento.id);
+  assert.equal(pelaApi.status, 404);
+  assert.deepEqual(pelaApi.corpo, { error: 'event_not_available' });
+  assert.equal((await ingressosDo(evento.id)).length, antes);
+
+  // Check-in (X16).
+  for (const i of [v1, p1, p2, p3]) {
+    assert.equal(await checkinPelaRota(evento.id, i.codigo), 'Evento cancelado');
+  }
+  assert.equal(await checkinPelaRota(evento.id, doOutroEvento.codigo), 'Ingresso inválido para este evento');
+  assert.equal(await checkinPelaRota(evento.id, 'ZZZZZZZZ'), 'Ingresso inválido para este evento');
+  assert.equal((await ingressosDo(evento.id)).filter((i) => i.checked_in).length, 1);
+
+  // Painel (X17).
+  assert.deepEqual(await painelDe(evento.id), [
+    'Confirmados: 0',
+    'Pendentes: 0',
+    'Check-ins: 0',
+    'Vagas disponíveis: 0',
+    'Receita: R$ 0,00',
+    'Estornados: 2',
+  ]);
+});
