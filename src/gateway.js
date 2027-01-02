@@ -42,12 +42,21 @@ export function decidir(cartao, escala = ESCALA_ATRASO, sorteio = Math.random) {
 
 // Aplica as respostas vencidas e devolve quantos ingressos mudaram. O `status = 'pending'` é a
 // proteção de R11: se o ingresso já mudou de status, a resposta tardia não muda nada.
+// Ingresso travado por outra transação é pulado (SKIP LOCKED) e fica para o ciclo seguinte: o
+// aplicador muda ingressos de vários eventos numa instrução e o cancelamento muda vários ingressos
+// de um evento; se um esperasse o outro, em ordens diferentes, o Postgres derrubaria um dos dois.
 export async function processarRespostas() {
   const { rowCount } = await pool.query(
-    `UPDATE ingressos
-        SET status = CASE gateway_decisao WHEN 'aprovar' THEN 'confirmed' ELSE 'declined' END,
+    `WITH vencidos AS MATERIALIZED (
+       SELECT id FROM ingressos
+        WHERE status = 'pending' AND gateway_resolve_em <= now()
+          FOR UPDATE SKIP LOCKED
+     )
+     UPDATE ingressos i
+        SET status = CASE i.gateway_decisao WHEN 'aprovar' THEN 'confirmed' ELSE 'declined' END,
             resolvido_em = now()
-      WHERE status = 'pending' AND gateway_resolve_em <= now()`,
+       FROM vencidos v
+      WHERE i.id = v.id AND i.status = 'pending'`,
   );
   return rowCount;
 }
