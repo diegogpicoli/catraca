@@ -17,6 +17,8 @@ let app;
 let base;
 let organizadorId;
 let cookieA;
+let cookieB;
+let cookieP;
 
 before(async () => {
   await migrar();
@@ -24,6 +26,8 @@ before(async () => {
   app = await subirApp();
   base = app.base;
   cookieA = await entrar(base, 'organizador.a@example.com', SENHA_SEED);
+  cookieB = await entrar(base, 'organizador.b@example.com', SENHA_SEED);
+  cookieP = await entrar(base, 'participante@example.com', SENHA_SEED);
   const { rows } = await pool.query("SELECT id FROM usuarios WHERE email = 'organizador.a@example.com'");
   organizadorId = rows[0].id;
 });
@@ -282,4 +286,89 @@ test('edição que espera a trava do cancelamento responde 409 com a página atu
     client.release();
     await resposta;
   }
+});
+
+// ---- Seção e rota ----
+
+const AVISO =
+  'O cancelamento é irreversível: o evento sai de venda, os ingressos confirmados são estornados e os pendentes são cancelados.';
+const paginaDeGestao = async (id) => (await pegar(base, `/organizador/eventos/${id}`, cookieA)).text();
+const cancelar = (id, cookie = cookieA) =>
+  postarForm(base, `/organizador/eventos/${id}/cancelar`, {}, cookie);
+const formularioDe = (html, id, acao) => html.includes(`action="/organizador/eventos/${id}/${acao}"`);
+
+test('em rascunho não há seção Cancelamento, e o envio direto não muda nada', async () => {
+  const evento = await novoEvento({ publicar: false });
+  const html = await paginaDeGestao(evento.id);
+  assert.ok(!html.includes('<h2>Cancelamento</h2>'));
+  assert.ok(!html.includes('Cancelar evento'));
+
+  const r = await cancelar(evento.id);
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get('location'), `/organizador/eventos/${evento.id}`);
+  assert.equal(await statusDoEvento(evento.id), 'rascunho');
+});
+
+test('publicado: a seção Cancelamento tem o aviso e o botão, depois do painel', async () => {
+  const evento = await novoEvento();
+  const html = await paginaDeGestao(evento.id);
+  assert.ok(html.includes('<h2>Cancelamento</h2>'));
+  assert.ok(html.includes(`<p>${AVISO}</p>`));
+  assert.ok(html.includes('<button type="submit">Cancelar evento</button>'));
+  assert.ok(formularioDe(html, evento.id, 'cancelar'));
+  assert.ok(html.indexOf('id="painel-evento"') < html.indexOf('id="cancelamento"'));
+});
+
+test('cancelar pela rota: 303 para a gestão, que fica sem os três formulários', async () => {
+  const evento = await novoEvento();
+  const ingresso = await inserirIngresso(evento.id, { status: 'confirmed' });
+  const r = await cancelar(evento.id);
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get('location'), `/organizador/eventos/${evento.id}`);
+  assert.equal(await statusDoEvento(evento.id), 'cancelado');
+  assert.equal((await ingressoDe(ingresso.id)).status, 'refunded');
+
+  const html = await paginaDeGestao(evento.id);
+  assert.ok(html.includes('Status: cancelado'));
+  assert.ok(html.includes('Este evento foi cancelado e não pode mais ser editado.'));
+  for (const acao of ['editar', 'publicar', 'cancelar']) {
+    assert.ok(!formularioDe(html, evento.id, acao), acao);
+  }
+  assert.ok(!html.includes('<h2>Publicação</h2>'));
+  assert.ok(!html.includes('<h2>Cancelamento</h2>'));
+  // O texto de R10 é só o resultado do check-in.
+  assert.ok(!html.includes('Evento cancelado'));
+
+  // Publicar e cancelar de novo respondem 303 sem mudar nada.
+  const antes = await linhaDoEvento(evento.id);
+  const publicar = await postarForm(base, `/organizador/eventos/${evento.id}/publicar`, {}, cookieA);
+  assert.equal(publicar.status, 303);
+  assert.equal((await cancelar(evento.id)).status, 303);
+  assert.deepEqual(await linhaDoEvento(evento.id), antes);
+  assert.equal((await ingressoDe(ingresso.id)).status, 'refunded');
+});
+
+test('só o dono cancela: B 404 sem dados, participante 403, visitante vai para a entrada', async () => {
+  const evento = await novoEvento();
+  await inserirIngresso(evento.id, { status: 'confirmed' });
+  await inserirIngresso(evento.id, { status: 'pending' });
+  const antes = await ingressosDo(evento.id);
+
+  const deB = await cancelar(evento.id, cookieB);
+  assert.equal(deB.status, 404);
+  const html = await deB.text();
+  assert.ok(html.includes('Evento não encontrado.'));
+  assert.ok(!html.includes(evento.nome));
+  assert.ok(!html.includes(evento.id));
+
+  const doParticipante = await cancelar(evento.id, cookieP);
+  assert.equal(doParticipante.status, 403);
+  assert.ok(!(await doParticipante.text()).includes(evento.nome));
+
+  const doVisitante = await cancelar(evento.id, null);
+  assert.equal(doVisitante.status, 303);
+  assert.match(doVisitante.headers.get('location'), /^\/entrar/);
+
+  assert.equal(await statusDoEvento(evento.id), 'publicado');
+  assert.deepEqual(await ingressosDo(evento.id), antes);
 });
