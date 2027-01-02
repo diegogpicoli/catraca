@@ -14,6 +14,7 @@ import {
   pararGateway,
   processarRespostas,
 } from '../src/gateway.js';
+import { esperarStatus } from './apoio.js';
 
 let eventoId;
 
@@ -105,10 +106,11 @@ test('processarRespostas aplica as respostas vencidas e só elas', async () => {
   const aprovado = await inserir('pending', 'aprovar', -1);
   const recusado = await inserir('pending', 'recusar', -1);
   const futuro = await inserir('pending', 'aprovar', 3600);
-  await processarRespostas();
-  assert.equal((await statusDe(aprovado)).status, 'confirmed');
+  // esperarStatus chama processarRespostas: o aplicador de outro arquivo de teste pode estar com a
+  // linha travada, e então a resposta só aparece quando ele grava.
+  assert.equal(await esperarStatus(aprovado, 'confirmed'), 'confirmed');
   assert.ok((await statusDe(aprovado)).resolvido_em);
-  assert.equal((await statusDe(recusado)).status, 'declined');
+  assert.equal(await esperarStatus(recusado, 'declined'), 'declined');
   assert.equal((await statusDe(futuro)).status, 'pending');
 });
 

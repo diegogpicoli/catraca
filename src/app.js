@@ -5,6 +5,7 @@ import { contas } from './contas.js';
 import { organizador } from './organizador.js';
 import { gestao } from './gestao.js';
 import { checkin } from './checkin.js';
+import { cancelamento } from './cancelamento.js';
 import { vitrine } from './vitrine.js';
 import { ingressos } from './ingressos.js';
 import { parceiros } from './parceiros.js';
@@ -35,6 +36,7 @@ export function criarApp() {
   app.use(organizador);
   app.use(gestao);
   app.use(checkin);
+  app.use(cancelamento);
 
   // eslint-disable-next-line no-unused-vars
   app.use((erro, req, res, next) => {

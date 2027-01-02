@@ -91,15 +91,17 @@ export async function buscarDoDono(id, organizadorId) {
 // trava das compras, e só então conta as vagas ocupadas e grava. Assim a lotação nova nunca fica
 // abaixo das vagas ocupadas (R03), mesmo com compras simultâneas. O preço novo vale só para as
 // compras seguintes: cada ingresso guarda o seu.
-// Devolve a linha atualizada; null se o evento não for do organizador; ou
-// { erro: 'lotacao_abaixo_ocupadas', ocupadas } sem gravar nada.
+// Evento cancelado não se edita (R11): o status é lido com a trava, que o cancelamento também pega.
+// Devolve a linha atualizada; null se o evento não for do organizador; ou, sem gravar nada,
+// { erro: 'cancelado' } ou { erro: 'lotacao_abaixo_ocupadas', ocupadas }.
 export async function atualizarEvento(id, organizadorId, dados) {
   return transacao(async (client) => {
     const { rows: travado } = await client.query(
-      'SELECT id FROM eventos WHERE id = $1 AND organizador_id = $2 FOR UPDATE',
+      'SELECT status FROM eventos WHERE id = $1 AND organizador_id = $2 FOR UPDATE',
       [id, organizadorId],
     );
     if (travado.length === 0) return null;
+    if (travado[0].status === 'cancelado') return { erro: 'cancelado' };
     const ocupadas = await contarOcupadas(id, client);
     if (dados.lotacao < ocupadas) return { erro: 'lotacao_abaixo_ocupadas', ocupadas };
     const { rows } = await client.query(

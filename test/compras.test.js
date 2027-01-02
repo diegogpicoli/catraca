@@ -12,7 +12,7 @@ import {
   validarCartao,
   vagasDisponiveis,
 } from '../src/compras.js';
-import { processarRespostas } from '../src/gateway.js';
+import { esperarStatus } from './apoio.js';
 
 let organizadorId;
 
@@ -121,8 +121,7 @@ test('pendente ocupa vaga e a recusa libera (R05, R08)', async () => {
   assert.equal((await ingressosDo(evento.id)).length, 1);
 
   await pool.query('UPDATE ingressos SET gateway_resolve_em = now() WHERE id = $1', [ingresso.id]);
-  await processarRespostas();
-  assert.equal((await ingressosDo(evento.id))[0].status, 'declined');
+  assert.equal(await esperarStatus(ingresso.id, 'declined'), 'declined');
   assert.equal(await vagasDisponiveis(evento), 1);
   assert.ok((await comprarEm(evento.id)).ingresso);
 });
