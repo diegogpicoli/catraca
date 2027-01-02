@@ -7,7 +7,7 @@ MVP de venda de ingressos para eventos pequenos (shows em bar, workshops, meetup
 Pré-requisitos: Linux ou macOS, Docker (Compose v2), Git e Node.js LTS (o Node do host só roda a checagem de rastreabilidade dos gates; o produto roda em container). A porta 3000 precisa estar livre.
 
 ```bash
-git clone <url deste repositório> catraca && cd catraca
+git clone https://github.com/diegogpicoli/catraca.git catraca && cd catraca
 ./scripts/up.sh      # sobe banco e aplicação; migrações e seed rodam sozinhas
 ./scripts/gates.sh   # checagem de rastreabilidade + testes automatizados
 ./scripts/down.sh    # derruba tudo (os dados do banco são mantidos)
@@ -68,4 +68,6 @@ A chave `catraca-parceiro-dev` é um valor local de desenvolvimento, sem valor d
   - *Por quê:* como a resposta pendente está no banco, ela sobrevive a reinício, e não é preciso fila nem outro serviço.
 - **API de parceiros e chave (F05):** a API reusa o núcleo de compra da vitrine (`src/compras.js`), com `canal` igual a `api` e sem conta de comprador, então os dois canais dividem a mesma lotação e a garantia de R07 vale para os dois. A chave é uma só e fixa (`catraca-parceiro-dev`), checada antes de qualquer leitura do corpo, e as rotas não leem sessão nem formulário. As falhas seguem a ordem chave (`401`), corpo (`422`), evento (`404`) e vaga (`409`).
   - *Por quê:* o produto é local e nenhum critério pede mais de uma chave, então uma chave fixa documentada basta; reusar o núcleo evita que vitrine e API divirjam na contagem de vagas.
-- Processo de avaliação por agentes e o que ele mostrou: a completar ao fim das waves.
+- **Como a avaliação foi isolada da implementação:** cada feature passou por sessões separadas do Claude Code. Uma sessão orquestradora escreveu PRD, specs, planos e contratos; uma sessão nova implementou; outra sessão nova, sem acesso à conversa da implementação, avaliou. O avaliador recebeu só o commit, o contrato e a spec, trabalhou num clone limpo em outra pasta, julgou o produto rodando e commitou um único arquivo, o relatório. Ele não podia alterar código, contrato nem `estado.json`.
+  - *Por quê:* quem implementa tende a confirmar o próprio trabalho. O contrato é escrito antes do código, então o que será cobrado não se adapta ao que foi feito.
+  - *O que o processo mostrou:* as oito features foram aprovadas na primeira avaliação formal. Os problemas apareceram antes dela, quando a sessão orquestradora conferiu cada entrega: na F07, a Receita estourava o inteiro do banco acima de R$ 21.474.836,47, e um teste falhava às vezes porque outro arquivo de teste confirmava os ingressos pendentes dele. Na F08, a spec já previa uma trava cruzada entre o gateway e o cancelamento, e o implementador a reproduziu com o código antigo antes de corrigir.
