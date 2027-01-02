@@ -3,26 +3,35 @@ import assert from 'node:assert/strict';
 import { pool } from '../src/db.js';
 import { gerarId } from '../src/ids.js';
 import { migrar } from '../src/migrar.js';
-import { semear } from '../src/seed.js';
-import { criarEvento, publicarEvento } from '../src/eventos.js';
+import { semear, SENHA_SEED } from '../src/seed.js';
+import { atualizarEvento, criarEvento, publicarEvento } from '../src/eventos.js';
 import { gerarCodigo } from '../src/compras.js';
 import { processarRespostas } from '../src/gateway.js';
 import { cancelarEvento } from '../src/cancelamento.js';
-import { esperarStatus } from './apoio.js';
+import { entrar, esperarStatus, pegar, postarForm, subirApp } from './apoio.js';
 
 // O banco é dividido entre arquivos de teste que rodam ao mesmo tempo, e qualquer um pode chamar
 // processarRespostas: ingresso que precisa continuar pending tem a resposta adiada em uma hora.
 
+let app;
+let base;
 let organizadorId;
+let cookieA;
 
 before(async () => {
   await migrar();
   await semear();
+  app = await subirApp();
+  base = app.base;
+  cookieA = await entrar(base, 'organizador.a@example.com', SENHA_SEED);
   const { rows } = await pool.query("SELECT id FROM usuarios WHERE email = 'organizador.a@example.com'");
   organizadorId = rows[0].id;
 });
 
-after(() => pool.end());
+after(async () => {
+  await app.fechar();
+  await pool.end();
+});
 
 async function novoEvento({ publicar = true, lotacao = 1000 } = {}) {
   const evento = await criarEvento(organizadorId, {
@@ -62,6 +71,26 @@ const vencerRespostas = (eventoId) =>
   pool.query("UPDATE ingressos SET gateway_resolve_em = now() - interval '1 second' WHERE evento_id = $1", [
     eventoId,
   ]);
+
+// Espera até `quantos` conexões estarem paradas por causa das travas do processo `pid`, direta ou
+// indiretamente (quem espera atrás de quem espera por ele também conta).
+async function esperarBloqueados(pid, quantos, ms = 5_000) {
+  const fim = Date.now() + ms;
+  for (;;) {
+    const { rows } = await pool.query(
+      `WITH RECURSIVE parados(pid) AS (
+         SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+         UNION
+         SELECT a.pid FROM pg_stat_activity a JOIN parados p ON p.pid = ANY(pg_blocking_pids(a.pid))
+       )
+       SELECT count(*)::int AS n FROM parados`,
+      [pid],
+    );
+    if (rows[0].n >= quantos) return;
+    if (Date.now() >= fim) throw new Error(`esperava ${quantos} conexões paradas, há ${rows[0].n}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
 
 // ---- Gateway sem espera ----
 
@@ -182,4 +211,75 @@ test('resposta tardia do gateway, de aprovar ou de recusar, não muda nenhum ing
   const depois = await ingressosDo(evento.id);
   assert.deepEqual(depois, antes);
   assert.deepEqual(depois.map((i) => i.status).sort(), ['cancelled', 'cancelled', 'declined', 'refunded']);
+});
+
+// ---- Edição bloqueada ----
+
+const linhaDoEvento = async (id) => (await pool.query('SELECT * FROM eventos WHERE id = $1', [id])).rows[0];
+const editar = (id, campos) => postarForm(base, `/organizador/eventos/${id}/editar`, campos, cookieA);
+const EDICAO_VALIDA = {
+  nome: 'Nome novo',
+  inicio: '2099-07-01T09:30',
+  local: 'Local novo',
+  lotacao: '30',
+  preco: '99,00',
+};
+
+test('edição de evento cancelado: 409 com corpo válido e com inválido, sem gravar', async () => {
+  const evento = await novoEvento();
+  await cancelarEvento(evento.id, organizadorId);
+  const antes = await linhaDoEvento(evento.id);
+
+  for (const campos of [EDICAO_VALIDA, { ...EDICAO_VALIDA, nome: '' }, {}]) {
+    const r = await editar(evento.id, campos);
+    assert.equal(r.status, 409, JSON.stringify(campos));
+    const html = await r.text();
+    assert.ok(html.includes('Status: cancelado'), 'é a página de gestão no estado atual');
+    assert.ok(html.includes('Este evento foi cancelado e não pode mais ser editado.'));
+    assert.ok(!html.includes(`action="/organizador/eventos/${evento.id}/editar"`));
+    assert.ok(!html.includes('Informe o nome do evento.'));
+  }
+  assert.deepEqual(await linhaDoEvento(evento.id), antes);
+});
+
+test("atualizarEvento em evento cancelado devolve { erro: 'cancelado' } sem gravar", async () => {
+  const evento = await novoEvento();
+  await cancelarEvento(evento.id, organizadorId);
+  const antes = await linhaDoEvento(evento.id);
+  const resultado = await atualizarEvento(evento.id, organizadorId, {
+    nome: 'Nome novo',
+    inicio: new Date('2099-07-01T12:00:00Z'),
+    local: 'Local novo',
+    lotacao: 30,
+    precoCents: 9900,
+  });
+  assert.deepEqual(resultado, { erro: 'cancelado' });
+  assert.deepEqual(await linhaDoEvento(evento.id), antes);
+});
+
+// Segura a trava da linha do evento, manda a edição, cancela por dentro da mesma transação e solta:
+// a rota já leu o evento como publicado, e só a segunda checagem, dentro da trava, o recusa.
+test('edição que espera a trava do cancelamento responde 409 com a página atual', async () => {
+  const evento = await novoEvento();
+  const client = await pool.connect();
+  let resposta;
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query('SELECT pg_backend_pid() AS pid');
+    await client.query('SELECT id FROM eventos WHERE id = $1 FOR UPDATE', [evento.id]);
+    resposta = editar(evento.id, EDICAO_VALIDA);
+    await esperarBloqueados(rows[0].pid, 1);
+    await client.query("UPDATE eventos SET status = 'cancelado' WHERE id = $1", [evento.id]);
+    await client.query('COMMIT');
+    const r = await resposta;
+    assert.equal(r.status, 409);
+    const html = await r.text();
+    assert.ok(html.includes('Status: cancelado'));
+    assert.ok(html.includes('Este evento foi cancelado e não pode mais ser editado.'));
+    assert.equal((await linhaDoEvento(evento.id)).nome, evento.nome);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await resposta;
+  }
 });

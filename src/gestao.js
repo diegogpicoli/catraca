@@ -58,8 +58,15 @@ registrarSecao(10, (evento) => `<section id="dados">
 </ul>
 </section>`);
 
-// 20. Edição: valores atuais, ou os digitados quando a edição foi rejeitada
+// 20. Edição: valores atuais, ou os digitados quando a edição foi rejeitada. Evento cancelado não
+// se edita (R11), então não há formulário.
 registrarSecao(20, (evento, req, contexto) => {
+  if (evento.status === 'cancelado') {
+    return `<section id="edicao">
+<h2>Editar evento</h2>
+<p>Este evento foi cancelado e não pode mais ser editado.</p>
+</section>`;
+  }
   const valores = contexto.valoresEdicao ?? {
     nome: evento.nome,
     inicio: paraEntradaLocal(evento.inicio),
@@ -78,16 +85,15 @@ ${formularioEvento({
 </section>`;
 });
 
-// 30. Publicação
+// 30. Publicação: não aparece em evento cancelado.
 registrarSecao(30, (evento) => {
+  if (evento.status === 'cancelado') return '';
   const corpo =
     evento.status === 'rascunho'
       ? `<form method="post" action="/organizador/eventos/${esc(evento.id)}/publicar">
 <p><button type="submit">Publicar</button></p>
 </form>`
-      : evento.status === 'publicado'
-        ? '<p>Evento publicado na vitrine.</p>'
-        : '';
+      : '<p>Evento publicado na vitrine.</p>';
   return `<section id="publicacao">\n<h2>Publicação</h2>\n${corpo}\n</section>`;
 });
 
@@ -96,6 +102,9 @@ export const gestao = express.Router();
 gestao.get('/organizador/eventos/:id', eventoDoDono, (req, res) => renderizarGestao(req, res));
 
 gestao.post('/organizador/eventos/:id/editar', eventoDoDono, async (req, res) => {
+  // Antes de validar os campos: em evento cancelado a resposta é 409 qualquer que seja o corpo, como
+  // no envio de uma página aberta antes do cancelamento.
+  if (req.evento.status === 'cancelado') return renderizarGestao(req, res, { status: 409 });
   const { erros, dados, valores } = validarEvento(req.body);
   if (erros.length > 0) {
     return renderizarGestao(req, res, {
@@ -105,6 +114,11 @@ gestao.post('/organizador/eventos/:id/editar', eventoDoDono, async (req, res) =>
   }
   const atualizado = await atualizarEvento(req.evento.id, req.usuario.id, dados);
   if (!atualizado) return eventoNaoEncontrado(req, res);
+  if (atualizado.erro === 'cancelado') {
+    // Cancelado entre a leitura do evento e a trava: a página tem de mostrar o estado atual.
+    req.evento = await buscarDoDono(req.evento.id, req.usuario.id);
+    return renderizarGestao(req, res, { status: 409 });
+  }
   if (atualizado.erro === 'lotacao_abaixo_ocupadas') {
     return renderizarGestao(req, res, {
       status: 422,
