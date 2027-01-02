@@ -6,9 +6,18 @@ import { migrar } from '../src/migrar.js';
 import { semear, SENHA_SEED } from '../src/seed.js';
 import { atualizarEvento, criarEvento, publicarEvento } from '../src/eventos.js';
 import { gerarCodigo } from '../src/compras.js';
+import { MSG_CHECKIN, registrarCheckin } from '../src/checkin.js';
 import { processarRespostas } from '../src/gateway.js';
 import { cancelarEvento } from '../src/cancelamento.js';
-import { entrar, esperarStatus, pegar, postarForm, subirApp } from './apoio.js';
+import {
+  comprarNaVitrine,
+  criarParticipante,
+  entrar,
+  esperarStatus,
+  pegar,
+  postarForm,
+  subirApp,
+} from './apoio.js';
 
 // O banco é dividido entre arquivos de teste que rodam ao mesmo tempo, e qualquer um pode chamar
 // processarRespostas: ingresso que precisa continuar pending tem a resposta adiada em uma hora.
@@ -371,4 +380,210 @@ test('só o dono cancela: B 404 sem dados, participante 403, visitante vai para 
 
   assert.equal(await statusDoEvento(evento.id), 'publicado');
   assert.deepEqual(await ingressosDo(evento.id), antes);
+});
+
+// ---- Ao mesmo tempo que o cancelamento ----
+// Nenhum destes testes depende de quem chega primeiro: cada um confere o estado final no banco, em
+// várias rodadas, com o cancelamento entrando em pontos diferentes.
+
+// Dispara as promessas e só chama `cancelarAgora` depois que `antes` delas terminaram (0: junto).
+async function cancelarNoMeio(tarefas, antes, cancelarAgora) {
+  let terminadas = 0;
+  let cancelamentoFeito;
+  const disparar = () => (cancelamentoFeito ??= cancelarAgora());
+  const promessas = tarefas.map((tarefa) =>
+    tarefa().then((resultado) => {
+      terminadas += 1;
+      if (terminadas >= antes) disparar();
+      return resultado;
+    }),
+  );
+  if (antes === 0) disparar();
+  const resultados = await Promise.all(promessas);
+  await disparar();
+  return resultados;
+}
+
+const comprarNaApi = async (eventoId) => {
+  const r = await fetch(`${base}/api/partner/events/${eventoId}/purchases`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': 'catraca-parceiro-dev' },
+    body: JSON.stringify({ buyerEmail: 'rajada@example.com', cardNumber: '4000000000000001' }),
+  });
+  return { canal: 'api', status: r.status, corpo: await r.json() };
+};
+
+test('compras dos dois canais e cancelamento ao mesmo tempo, em 5 eventos novos', async () => {
+  const { cookie } = await criarParticipante(base);
+  const naVitrine = async (eventoId) => {
+    const r = await comprarNaVitrine(base, cookie, eventoId, '4000000000000001');
+    await r.arrayBuffer();
+    return { canal: 'vitrine', status: r.status };
+  };
+
+  for (const [rodada, antes] of [0, 1, 4, 10, 18].entries()) {
+    const evento = await novoEvento({ lotacao: 100 });
+    const compras = Array.from({ length: 24 }, (_, i) =>
+      i % 2 === 0 ? () => naVitrine(evento.id) : () => comprarNaApi(evento.id),
+    );
+    const respostas = await cancelarNoMeio(compras, antes, async () => {
+      assert.equal((await cancelar(evento.id)).status, 303);
+    });
+
+    let aceitas = 0;
+    for (const r of respostas) {
+      if (r.status === (r.canal === 'api' ? 202 : 303)) aceitas += 1;
+      else {
+        assert.equal(r.status, 404, `rodada ${rodada}: ${r.canal} respondeu ${r.status}`);
+        if (r.canal === 'api') assert.deepEqual(r.corpo, { error: 'event_not_available' });
+      }
+    }
+    const ingressos = await ingressosDo(evento.id);
+    assert.equal(ingressos.length, aceitas, `rodada ${rodada}`);
+    for (const i of ingressos) {
+      assert.ok(['refunded', 'cancelled', 'declined'].includes(i.status), `rodada ${rodada}: ${i.status}`);
+    }
+  }
+});
+
+test('check-ins e cancelamento ao mesmo tempo: Entrada liberada ou Evento cancelado, tudo estornado', async () => {
+  for (const [rodada, antes] of [0, 1, 4, 9, 14].entries()) {
+    const evento = await novoEvento();
+    const ingressos = [];
+    for (let i = 0; i < 16; i += 1) ingressos.push(await inserirIngresso(evento.id, { status: 'confirmed' }));
+
+    const mensagens = await cancelarNoMeio(
+      ingressos.map((i) => () => registrarCheckin(evento.id, i.codigo)),
+      antes,
+      () => cancelarEvento(evento.id, organizadorId),
+    );
+
+    for (const m of mensagens) {
+      assert.ok([MSG_CHECKIN.liberada, MSG_CHECKIN.cancelado].includes(m), `rodada ${rodada}: ${m}`);
+    }
+    const depois = await ingressosDo(evento.id);
+    assert.deepEqual([...new Set(depois.map((i) => i.status))], ['refunded'], `rodada ${rodada}`);
+    assert.equal(
+      depois.filter((i) => i.checked_in).length,
+      mensagens.filter((m) => m === MSG_CHECKIN.liberada).length,
+      `rodada ${rodada}`,
+    );
+  }
+});
+
+test('cancelamento e processarRespostas ao mesmo tempo, com muitos ingressos vencidos, em 8 rodadas', async () => {
+  for (let rodada = 0; rodada < 8; rodada += 1) {
+    const evento = await novoEvento();
+    // 300 pendentes (metade a aprovar, metade a recusar), 10 confirmados e 10 recusados.
+    await pool.query(
+      `INSERT INTO ingressos (id, evento_id, comprador_email, canal, codigo, status, preco_cents,
+                              cartao_final, gateway_decisao, gateway_resolve_em)
+       SELECT $1 || '_' || n, $2, 'muitos@example.com', 'api', $1 || '_' || n,
+              CASE WHEN n <= 300 THEN 'pending' WHEN n <= 310 THEN 'confirmed' ELSE 'declined' END,
+              5000, '0001', CASE WHEN n % 2 = 0 THEN 'aprovar' ELSE 'recusar' END,
+              now() + interval '1 hour'
+         FROM generate_series(1, 320) AS n`,
+      [gerarId('tkt'), evento.id],
+    );
+    await vencerRespostas(evento.id);
+
+    const aplicar = new Promise((r) => setTimeout(r, rodada % 4)).then(processarRespostas);
+    const cancela = new Promise((r) => setTimeout(r, (rodada + 2) % 4)).then(() =>
+      cancelarEvento(evento.id, organizadorId),
+    );
+    await Promise.all([aplicar, cancela]);
+
+    const { rows } = await pool.query(
+      'SELECT status, count(*)::int AS n FROM ingressos WHERE evento_id = $1 GROUP BY status',
+      [evento.id],
+    );
+    const por = Object.fromEntries(rows.map((r) => [r.status, r.n]));
+    assert.equal(por.pending, undefined, `rodada ${rodada}`);
+    assert.equal(por.confirmed, undefined, `rodada ${rodada}`);
+    assert.equal((por.refunded ?? 0) + (por.cancelled ?? 0) + (por.declined ?? 0), 320, `rodada ${rodada}`);
+  }
+});
+
+// Força o encontro que as rodadas acima só pegam por sorte. Três ingressos A, M e B são gravados
+// nesta ordem e reescritos até a ordem física de B ficar antes da de A, enquanto o índice por evento
+// continua A, M, B: o cancelamento (pelo índice) e um aplicador que varre a tabela e espera as
+// travas passariam por A e B em ordens opostas. Uma terceira transação segura M, para o cancelamento
+// parar no meio, já com A travado.
+const posicaoDe = async (id) => {
+  const { rows } = await pool.query('SELECT ctid::text AS ctid FROM ingressos WHERE id = $1', [id]);
+  const [bloco, linha] = rows[0].ctid.slice(1, -1).split(',').map(Number);
+  return { bloco, linha };
+};
+const antesNaMesmaPagina = (x, y) => x.bloco === y.bloco && x.linha < y.linha;
+
+async function cenarioDeOrdensOpostas() {
+  for (let tentativa = 0; tentativa < 30; tentativa += 1) {
+    const evento = await novoEvento();
+    const a = await inserirIngresso(evento.id);
+    const m = await inserirIngresso(evento.id);
+    const b = await inserirIngresso(evento.id);
+    const indiceAB = antesNaMesmaPagina(await posicaoDe(a.id), await posicaoDe(b.id));
+    // Vencidos, B primeiro: a versão nova de cada um vai para o fim da página.
+    for (const id of [b.id, a.id]) {
+      await pool.query("UPDATE ingressos SET gateway_resolve_em = now() - interval '1 second' WHERE id = $1", [id]);
+    }
+    if (indiceAB && antesNaMesmaPagina(await posicaoDe(b.id), await posicaoDe(a.id))) {
+      return { evento, m };
+    }
+  }
+  throw new Error('não foi possível montar as ordens opostas');
+}
+
+// processarRespostas numa conexão que não usa índice, para varrer a tabela na ordem física qualquer
+// que seja o plano que o Postgres escolheria com as estatísticas do momento.
+function processarVarrendoATabela(conexao) {
+  const original = pool.query;
+  pool.query = (...args) => conexao.query(...args);
+  try {
+    return processarRespostas();
+  } finally {
+    pool.query = original;
+  }
+}
+
+test('respostas entregues no meio do cancelamento: nenhum dos dois falha', async () => {
+  for (let rodada = 0; rodada < 3; rodada += 1) {
+    const { evento, m } = await cenarioDeOrdensOpostas();
+    const client = await pool.connect();
+    const aplicador = await pool.connect();
+    let cancela;
+    let aplicar;
+    try {
+      await aplicador.query('SET enable_indexscan = off');
+      await aplicador.query('SET enable_bitmapscan = off');
+      await client.query('BEGIN');
+      const { rows } = await client.query('SELECT pg_backend_pid() AS pid');
+      await client.query('SELECT id FROM ingressos WHERE id = $1 FOR UPDATE', [m.id]);
+
+      cancela = cancelarEvento(evento.id, organizadorId);
+      cancela.catch(() => {}); // o erro é conferido no allSettled
+      await esperarBloqueados(rows[0].pid, 1);
+      let aplicou = false;
+      aplicar = processarVarrendoATabela(aplicador).finally(() => {
+        aplicou = true;
+      });
+      aplicar.catch(() => {});
+      // Solta M quando o aplicador terminar ou, se ele esperar, quando já estiver parado também.
+      for (const fim = Date.now() + 5_000; !aplicou && Date.now() < fim; ) {
+        if (await esperarBloqueados(rows[0].pid, 2, 0).then(() => true, () => false)) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await client.query('COMMIT');
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+      const resultados = await Promise.allSettled([cancela, aplicar]);
+      aplicador.release(true); // descarta a conexão, com os SET
+      for (const r of resultados) assert.equal(r.reason?.message, undefined, `rodada ${rodada}`);
+    }
+
+    for (const i of await ingressosDo(evento.id)) {
+      assert.ok(['refunded', 'cancelled', 'declined'].includes(i.status), `rodada ${rodada}: ${i.status}`);
+    }
+  }
 });
